@@ -1,0 +1,46 @@
+QuantAdmin (quantrinitylab/quant-admin) — Third-Party Notices
+=============================================================
+
+This product is licensed under the MIT License (see LICENSE). It is built as a
+standalone repository, strictly outside quant-platform (ADR-031), and consumes
+only published @quant/* spine contracts. No quant-platform application code is
+vendored here.
+
+Runtime dependencies
+--------------------
+The services/ops-gateway service has ZERO runtime npm dependencies (ADR-011).
+It runs on Node.js 24 built-in modules only:
+  - node:http, node:https (server)        Node.js — MIT
+  - node:crypto (tokens, hashes)          Node.js — MIT
+  - node:sqlite (WAL audit store)         Node.js — MIT
+  - node:url, node:fs, node:path          Node.js — MIT
+Node.js is Copyright Node.js contributors, licensed under the MIT License.
+https://github.com/nodejs/node/blob/main/LICENSE
+
+Planned pinned libraries (not vendored in this bootstrap)
+---------------------------------------------------------
+  - Refine (refinedev/refine) — MIT — PINNED-LIB admin data provider/routing
+    only; Quantrinity owns the shell and all shipped UI ("Engine Fork, Shell
+    Apna"). No Refine branding in shipped UI. Pin recorded in UPSTREAM_PIN.md
+    when the web shell lands.
+
+Consumed spine contracts (no source vendored)
+---------------------------------------------
+  - @quant/id-sdk      OIDC Authorization Code + PKCE (QuantID issuer)
+  - @quant/trust-sdk   risk score / abuse report / KYC verification
+  - @quant/ai-sdk      Quanti AI /v1 tier + quota metadata (ADR-025..027)
+  - @quant/events      NATS event envelopes (at-least-once + idempotency)
+
+Icons and fonts
+---------------
+  - Phosphor Icons — MIT
+  - Lucide Icons — MIT
+  (Used by the future portal shell; no font or icon asset ships in this
+  bootstrap.)
+
+License posture
+---------------
+No AGPL / GPL / SSPL / BSL / EUPL code is linked, vendored, or shipped.
+There is no FFmpeg or other LGPL component in this repository. No commercial
+"ee/" or "enterprise/" code is imported. See APPS_OSS_MAP.md for the per-row
+license record and UPSTREAM_PIN.md for upstream provenance.

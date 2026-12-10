@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "quant-admin",
+  "wave": "W1",
+  "role": "QuantAdmin — Isolated Zero-Trust Operations & Admin Control Plane (5-role RBAC, Four-Eyes dual approval, 0ms offboard kill-switch, per-product admin plugin registry, immutable SQLite WAL audit)",
+  "domains": [
+    "admin.quantrinity.in",
+    "ops.quantrinity.in"
+  ],
+  "ports": {
+    "ops-gateway": 4300
+  },
+  "databases": [
+    "quant_admin"
+  ],
+  "natsPrefix": "quant.admin",
+  "mcpEndpoint": "/mcp",
+  "upstreams": [
+    {
+      "repo": "refinedev/refine",
+      "license": "MIT",
+      "pattern": "pinned-lib"
+    },
+    {
+      "repo": "panva/node-oidc-provider",
+      "license": "MIT",
+      "pattern": "consumed-contract"
+    },
+    {
+      "repo": "openbao/openbao",
+      "license": "MPL-2.0",
+      "pattern": "sidecar"
+    }
+  ]
+}

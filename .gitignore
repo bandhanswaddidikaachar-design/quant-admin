@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+pnpm-store/
+
+# Local runtime data (SQLite WAL audit store, vault-less local state)
+.data/
+*.db
+*.db-wal
+*.db-shm
+
+# Build output
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+*.log
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

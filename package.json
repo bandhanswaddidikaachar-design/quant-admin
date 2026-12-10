@@ -1,0 +1,16 @@
+{
+  "name": "quant-admin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "QuantAdmin — isolated Zero-Trust operations & admin control plane (ADR-020, ADR-031)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node services/ops-gateway/src/index.mjs",
+    "test": "node --test services/ops-gateway/tests/ops-gateway.test.mjs",
+    "test:ops-gateway": "node --test services/ops-gateway/tests/ops-gateway.test.mjs"
+  }
+}
