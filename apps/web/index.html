@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <title>QuantAdmin — Zero-Trust Operations Console</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Zero-Trust Staff Session Gate -->
+    <main id="auth-gate" class="auth-gate" hidden>
+      <section class="auth-card" aria-labelledby="auth-title">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 3v5c0 4.5-3 8.4-7 9.8C8 19.4 5 15.5 5 11V6l7-3z" />
+              <path d="M9.5 12l1.8 1.8L15 10" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-row">
+              <span class="brand-name">QuantAdmin</span>
+              <span class="badge badge-amber">OPS PLANE</span>
+            </div>
+            <p class="auth-host mono" id="auth-host-label">admin.quantrinity.in</p>
+          </div>
+        </div>
+
+        <h1 id="auth-title" class="auth-title">Zero-Trust Staff Authentication</h1>
+        <p class="auth-subtitle">
+          Host-isolated operations control plane (ADR-020). Sessions are bound to
+          <code class="mono">__Host-quant.admin</code>, enforce 5-role RBAC, and invalidate in 0ms on offboard.
+        </p>
+
+        <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button type="button" role="tab" id="tab-mint" class="auth-tab is-active" aria-selected="true" data-auth-mode="mint">
+            Mint Staff Session
+          </button>
+          <button type="button" role="tab" id="tab-bearer" class="auth-tab" aria-selected="false" data-auth-mode="bearer">
+            Attach Session Token
+          </button>
+        </div>
+
+        <div id="auth-error" class="alert alert-danger" role="alert" hidden></div>
+
+        <form id="form-mint" class="auth-form" autocomplete="off">
+          <div class="field">
+            <label for="mint-operator-id">Operator ID</label>
+            <input id="mint-operator-id" name="operatorId" type="text" placeholder="e.g. op_super" required maxlength="128" />
+          </div>
+          <div class="field">
+            <label for="mint-secret">Ops Session Bootstrap Secret</label>
+            <input id="mint-secret" name="secret" type="password" placeholder="x-ops-session-secret" required autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" id="btn-mint-submit">
+            Authenticate &amp; Enter Console
+          </button>
+        </form>
+
+        <form id="form-bearer" class="auth-form" autocomplete="off" hidden>
+          <div class="field">
+            <label for="bearer-token">Issued Staff Token</label>
+            <input id="bearer-token" name="token" type="password" placeholder="op_..." required autocomplete="off" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block" id="btn-bearer-submit">
+            Verify Session Token
+          </button>
+        </form>
+
+        <div class="auth-posture">
+          <span class="posture-item"><span class="dot dot-green"></span>X-Robots-Tag: noindex, nofollow</span>
+          <span class="posture-item"><span class="dot dot-green"></span>X-Frame-Options: DENY</span>
+          <span class="posture-item"><span class="dot dot-amber"></span>Consumer Hosts: 404</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Authenticated Operations Console -->
+    <div id="console-shell" class="console-shell" hidden>
+      <div id="mobile-backdrop" class="mobile-backdrop" hidden></div>
+
+      <!-- Left Navigation Rail -->
+      <aside id="left-rail" class="rail" aria-label="Operations Modules">
+        <div class="rail-header">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l7 3v5c0 4.5-3 8.4-7 9.8C8 19.4 5 15.5 5 11V6l7-3z" />
+              <path d="M9.5 12l1.8 1.8L15 10" />
+            </svg>
+          </div>
+          <div class="rail-brand-text">
+            <div class="brand-row">
+              <span class="brand-name">QuantAdmin</span>
+              <span class="badge badge-amber">ADR-020</span>
+            </div>
+            <span class="rail-origin mono" id="rail-host">admin.quantrinity.in</span>
+          </div>
+          <button type="button" id="btn-close-rail" class="icon-btn mobile-only" aria-label="Close navigation">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <nav class="rail-nav" aria-label="Console sections">
+          <button type="button" class="nav-item is-active" data-nav="all">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="3" y="14" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+            </svg>
+            <span>Operations Overview</span>
+          </button>
+
+          <button type="button" class="nav-item" data-nav="approvals">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span>Four-Eyes Approvals</span>
+            <span class="nav-count tabular" id="nav-count-approvals">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-nav="operators">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2v10" />
+              <path d="M18.4 6.6a9 9 0 1 1-12.77.04" />
+            </svg>
+            <span>0ms Kill-Switch</span>
+            <span class="nav-count tabular" id="nav-count-operators">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-nav="plugins">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22v-5" />
+              <path d="M9 8V2" />
+              <path d="M15 8V2" />
+              <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+            </svg>
+            <span>Product Plugins</span>
+            <span class="nav-count tabular" id="nav-count-plugins">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-nav="audit">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6" />
+              <path d="M9 15l2 2 4-4" />
+            </svg>
+            <span>Immutable Audit</span>
+            <span class="nav-count tabular" id="nav-count-audit">0</span>
+          </button>
+        </nav>
+
+        <div class="rail-section-label">Host Security Posture</div>
+        <div class="rail-posture">
+          <div class="posture-row"><span>Index Policy</span><code class="mono">noindex, nofollow</code></div>
+          <div class="posture-row"><span>Framing</span><code class="mono">DENY</code></div>
+          <div class="posture-row"><span>Vault Mode</span><code class="mono">OpenBao Masked</code></div>
+          <div class="posture-row"><span>Audit Store</span><code class="mono">SQLite WAL</code></div>
+        </div>
+
+        <div class="rail-footer">
+          <div class="staff-card">
+            <div class="staff-avatar" id="staff-avatar" aria-hidden="true">OP</div>
+            <div class="staff-meta">
+              <div class="staff-name" id="staff-display-name">Operator</div>
+              <div class="staff-sub mono">
+                <span id="staff-id">op_id</span>
+                <span>·</span>
+                <span class="tabular" id="staff-token-version">v1</span>
+              </div>
+            </div>
+          </div>
+          <div class="staff-session-row">
+            <span class="muted">Session TTL</span>
+            <span class="mono tabular" id="staff-ttl">--:--:--</span>
+          </div>
+          <button type="button" id="btn-logout" class="btn btn-secondary btn-sm btn-block">
+            Revoke Session
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Column -->
+      <div class="main-column">
+        <!-- 5-Role RBAC Staff Header -->
+        <header class="topbar">
+          <div class="topbar-row">
+            <div class="topbar-left">
+              <button type="button" id="btn-open-rail" class="icon-btn mobile-only" aria-label="Open navigation">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18M3 12h18M3 18h18" />
+                </svg>
+              </button>
+              <div class="topbar-title-group">
+                <span class="topbar-eyebrow">ISOLATED ZERO-TRUST OPERATIONS</span>
+                <div class="topbar-title-line">
+                  <h1 class="topbar-title">Control Plane</h1>
+                  <span class="health-pill" id="health-pill">
+                    <span class="dot dot-green"></span>
+                    <span>Gateway</span>
+                    <span class="mono tabular" id="health-latency">-- ms</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="topbar-actions">
+              <button type="button" id="btn-cmdk" class="cmd-trigger" aria-label="Open command palette">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <span>Command</span>
+                <kbd class="kbd">Ctrl K</kbd>
+              </button>
+              <button type="button" id="btn-rbac-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="rbac-matrix-drawer">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>RBAC Matrix</span>
+                <span class="badge badge-muted tabular" id="rbac-cap-count">0/20</span>
+              </button>
+              <button type="button" id="btn-refresh-all" class="btn btn-secondary btn-sm" aria-label="Refresh console data">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                  <path d="M3 3v5h5" />
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                  <path d="M16 16h5v5" />
+                </svg>
+                <span class="desktop-only">Sync</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 5-Role RBAC Strip -->
+          <div class="rbac-strip" aria-label="5-Role RBAC Staff Strip">
+            <span class="rbac-strip-label">5-Role RBAC:</span>
+            <div class="role-pills" id="role-pills">
+              <span class="role-pill" data-role="super_admin">super_admin</span>
+              <span class="role-pill" data-role="l2_trust_safety">l2_trust_safety</span>
+              <span class="role-pill" data-role="l1_moderator">l1_moderator</span>
+              <span class="role-pill" data-role="verification_ops">verification_ops</span>
+              <span class="role-pill" data-role="support_agent">support_agent</span>
+            </div>
+            <span class="rbac-strip-note" id="rbac-active-summary">Deny-by-default server-side enforcement</span>
+          </div>
+
+          <!-- Expandable RBAC Capability Matrix -->
+          <div id="rbac-matrix-drawer" class="rbac-matrix-drawer" hidden>
+            <div class="rbac-matrix-head">
+              <div>
+                <strong>Server-Side Capability Allowlist</strong>
+                <span class="muted">Active operator capabilities from <code class="mono">GET /v1/ops/me</code></span>
+              </div>
+              <span class="badge badge-amber" id="rbac-drawer-role">role</span>
+            </div>
+            <div id="rbac-capabilities-grid" class="capabilities-grid"></div>
+          </div>
+        </header>
+
+        <!-- Main Scrollable Content -->
+        <main class="workspace">
+          <!-- Summary KPI Strip -->
+          <section class="kpi-grid" aria-label="Operations summary">
+            <article class="kpi-card">
+              <div class="kpi-label">Four-Eyes Queue</div>
+              <div class="kpi-value tabular" id="kpi-approvals">--</div>
+              <div class="kpi-meta" id="kpi-approvals-meta">Distinct second approver required</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Staff Operators</div>
+              <div class="kpi-value tabular" id="kpi-operators">--</div>
+              <div class="kpi-meta" id="kpi-operators-meta">0ms tokenVersion kill-switch</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Product Plugins</div>
+              <div class="kpi-value tabular" id="kpi-plugins">--</div>
+              <div class="kpi-meta" id="kpi-plugins-meta">Masked OpenBao vault refs only</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Audit Chain Integrity</div>
+              <div class="kpi-value tabular" id="kpi-audit">--</div>
+              <div class="kpi-meta mono" id="kpi-audit-meta">SHA-256 append-only WAL</div>
+            </article>
+          </section>
+
+          <!-- Four-Eyes Dual Approval Queue + Action Dispatch -->
+          <section id="section-approvals" class="panel-grid" data-section="approvals">
+            <div class="panel panel-wide">
+              <div class="panel-header">
+                <div class="panel-title-wrap">
+                  <h2 class="panel-title">Four-Eyes Dual Approval Queue</h2>
+                  <p class="panel-sub">
+                    Sensitive actions return <code class="mono">202 pending_approval</code> and require a second, distinct operator.
+                  </p>
+                </div>
+                <span class="badge badge-amber" id="approvals-badge">0 Pending</span>
+              </div>
+
+              <div class="four-eyes-rule">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3l7 3v5c0 4.5-3 8.4-7 9.8C8 19.4 5 15.5 5 11V6l7-3z" />
+                  <path d="M12 9v4" />
+                  <path d="M12 17h.01" />
+                </svg>
+                <span>
+                  <strong>Requester vs Second-Approver Rule:</strong> Pending requests are hidden from non-approvers and from the requester
+                  (<code class="mono">403 self_approval_forbidden</code>). Both identities are sealed into the audit row on execution.
+                </span>
+              </div>
+
+              <div id="approvals-container" class="stack-list"></div>
+            </div>
+
+            <div class="panel" id="section-dispatch">
+              <div class="panel-header">
+                <div class="panel-title-wrap">
+                  <h2 class="panel-title">Dispatch Ops Action</h2>
+                  <p class="panel-sub">Routes through <code class="mono">POST /v1/ops/actions</code> with server RBAC gate.</p>
+                </div>
+              </div>
+
+              <form id="form-dispatch" class="stack-form">
+                <div class="field">
+                  <label for="dispatch-action">Action</label>
+                  <select id="dispatch-action" name="action" required></select>
+                  <div class="field-hint" id="dispatch-action-hint"></div>
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="dispatch-target">Target ID</label>
+                    <input id="dispatch-target" name="target" type="text" placeholder="e.g. user_verified_42" required maxlength="256" />
+                  </div>
+                  <div class="field">
+                    <label for="dispatch-ticket">Ticket Ref</label>
+                    <input id="dispatch-ticket" name="ticketRef" type="text" placeholder="e.g. QAD-03" maxlength="128" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="dispatch-reason">Reason</label>
+                  <input id="dispatch-reason" name="reason" type="text" placeholder="Audit justification" maxlength="512" />
+                </div>
+                <div class="field">
+                  <label for="dispatch-payload">Payload JSON (PII masked on audit write)</label>
+                  <textarea id="dispatch-payload" name="payload" rows="3" class="mono">{"reasonCode":"policy_review"}</textarea>
+                </div>
+                <button type="submit" class="btn btn-primary btn-block" id="btn-dispatch-submit">
+                  Submit Ops Action
+                </button>
+              </form>
+
+              <div id="dispatch-result" class="result-box" hidden></div>
+            </div>
+          </section>
+
+          <!-- 0ms Offboard Kill-Switch Operator Table -->
+          <section id="section-operators" class="panel" data-section="operators">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Staff Operators &amp; 0ms Offboard Kill-Switch</h2>
+                <p class="panel-sub">
+                  Synchronous <code class="mono">tokenVersion</code> bump + session purge invalidates every live token on the next request (<code class="mono">401</code>).
+                </p>
+              </div>
+              <button type="button" id="btn-toggle-invite" class="btn btn-secondary btn-sm">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                  <circle cx="8.5" cy="7" r="4" />
+                  <path d="M20 8v6M23 11h-6" />
+                </svg>
+                <span>Invite Operator</span>
+              </button>
+            </div>
+
+            <form id="form-invite-operator" class="inline-panel-form" hidden>
+              <div class="field">
+                <label for="invite-id">Operator ID</label>
+                <input id="invite-id" name="id" type="text" placeholder="op_trust_01" required maxlength="128" />
+              </div>
+              <div class="field">
+                <label for="invite-name">Display Name</label>
+                <input id="invite-name" name="displayName" type="text" placeholder="Trust Operator" required maxlength="128" />
+              </div>
+              <div class="field">
+                <label for="invite-role">RBAC Role</label>
+                <select id="invite-role" name="role" required>
+                  <option value="support_agent">support_agent</option>
+                  <option value="l1_moderator">l1_moderator</option>
+                  <option value="verification_ops">verification_ops</option>
+                  <option value="l2_trust_safety">l2_trust_safety</option>
+                  <option value="super_admin">super_admin</option>
+                </select>
+              </div>
+              <div class="inline-form-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Create Operator</button>
+                <button type="button" id="btn-cancel-invite" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div id="operators-kill-banner" class="alert alert-success" hidden></div>
+            <div id="operators-container"></div>
+          </section>
+
+          <!-- Per-Product Admin Plugin Modules -->
+          <section id="section-plugins" class="panel" data-section="plugins">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Per-Product Admin Plugin Modules</h2>
+                <p class="panel-sub">
+                  Product capability manifests, AI Gateway tiers (<code class="mono">Crust / Mantle / Core</code>), and masked OpenBao vault references (zero raw secrets).
+                </p>
+              </div>
+              <div class="panel-actions">
+                <div class="filter-chips" id="plugin-filter-chips" role="group" aria-label="Filter plugins by product">
+                  <button type="button" class="chip is-active" data-product="all">All</button>
+                  <button type="button" class="chip" data-product="gram">gram</button>
+                  <button type="button" class="chip" data-product="tube">tube</button>
+                  <button type="button" class="chip" data-product="max">max</button>
+                  <button type="button" class="chip" data-product="ads">ads</button>
+                  <button type="button" class="chip" data-product="platform">platform</button>
+                </div>
+                <button type="button" id="btn-toggle-plugin-form" class="btn btn-secondary btn-sm">
+                  Register Plugin
+                </button>
+              </div>
+            </div>
+
+            <form id="form-register-plugin" class="inline-panel-form inline-panel-form-stack" hidden>
+              <div class="field">
+                <label for="plugin-manifest-json">Plugin Manifest JSON (<code class="mono">vaultRef</code> must start with <code class="mono">openbao://</code>; raw secrets rejected)</label>
+                <textarea id="plugin-manifest-json" rows="8" class="mono"></textarea>
+              </div>
+              <div class="inline-form-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Register Manifest</button>
+                <button type="button" id="btn-cancel-plugin" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+
+            <div id="plugins-container" class="plugins-grid"></div>
+          </section>
+
+          <!-- Immutable Hash-Chained Audit Log -->
+          <section id="section-audit" class="panel" data-section="audit">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Immutable Hash-Chained Audit Log</h2>
+                <p class="panel-sub">
+                  Append-only SQLite WAL ledger with SHA-256 chain verification (<code class="mono">prev_hash + canonical record</code>).
+                </p>
+              </div>
+              <div class="panel-actions">
+                <label class="sr-only" for="audit-limit">Audit row limit</label>
+                <select id="audit-limit" class="select-sm tabular">
+                  <option value="25">25 rows</option>
+                  <option value="50" selected>50 rows</option>
+                  <option value="100">100 rows</option>
+                  <option value="250">250 rows</option>
+                </select>
+                <button type="button" id="btn-verify-audit" class="btn btn-secondary btn-sm">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                  <span>Verify Chain</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="audit-integrity-bar" class="audit-integrity-bar">
+              <div class="audit-integrity-status">
+                <span class="badge badge-muted" id="audit-verify-badge">UNVERIFIED</span>
+                <span class="tabular" id="audit-verify-count">0 records</span>
+              </div>
+              <div class="audit-head-hash">
+                <span class="muted">Head Hash:</span>
+                <code class="mono tabular" id="audit-head-hash">--</code>
+              </div>
+            </div>
+
+            <div class="audit-filter-bar">
+              <input id="audit-search" type="search" placeholder="Filter by actor, action, target, outcome, or ticket ref..." aria-label="Filter audit rows" />
+            </div>
+
+            <div id="audit-container"></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <!-- Cmd/Ctrl+K Command Palette -->
+    <div id="cmdk-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cmdk-label" hidden>
+      <div class="cmdk-box">
+        <div class="cmdk-input-row">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <label id="cmdk-label" for="cmdk-input" class="sr-only">Command palette</label>
+          <input id="cmdk-input" type="text" placeholder="Jump to module or run ops command..." autocomplete="off" />
+          <kbd class="kbd">Esc</kbd>
+        </div>
+        <ul id="cmdk-list" class="cmdk-list" role="listbox"></ul>
+      </div>
+    </div>
+
+    <!-- Confirmation / Action Sheet Modal (bottom sheet on 390x844 mobile) -->
+    <div id="confirm-modal" class="modal-backdrop modal-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+      <div class="confirm-sheet">
+        <div class="sheet-handle mobile-only" aria-hidden="true"></div>
+        <div class="confirm-header">
+          <span class="badge badge-danger" id="confirm-risk-badge">SENSITIVE</span>
+          <h3 id="confirm-title" class="confirm-title">Confirm Action</h3>
+        </div>
+        <p id="confirm-desc" class="confirm-desc"></p>
+        <div id="confirm-details" class="confirm-details mono"></div>
+        <div class="confirm-actions">
+          <button type="button" id="btn-confirm-cancel" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="btn-confirm-proceed" class="btn btn-danger">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

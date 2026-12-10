@@ -13,7 +13,8 @@
 
 import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { URL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath, URL } from "node:url";
 import { resolve } from "node:path";
 
 import { openStore } from "./store.mjs";
@@ -29,8 +30,22 @@ import {
   isKnownAction,
   isSensitive,
 } from "./rbac.mjs";
-import { DEFAULT_ALLOWED_HOSTS, applySecurityHeaders, isAllowedOpsHost } from "./headers.mjs";
+import {
+  DEFAULT_ALLOWED_HOSTS,
+  UI_CONTENT_SECURITY_POLICY,
+  applySecurityHeaders,
+  isAllowedOpsHost,
+} from "./headers.mjs";
 import { maskIp } from "./util.mjs";
+
+const DEFAULT_WEB_ROOT = fileURLToPath(new URL("../../../apps/web", import.meta.url));
+const STATIC_UI_ASSETS = new Map([
+  ["/", { file: "index.html", contentType: "text/html; charset=utf-8" }],
+  ["/index.html", { file: "index.html", contentType: "text/html; charset=utf-8" }],
+  ["/styles.css", { file: "styles.css", contentType: "text/css; charset=utf-8" }],
+  ["/app.mjs", { file: "app.mjs", contentType: "text/javascript; charset=utf-8" }],
+  ["/favicon.svg", { file: "favicon.svg", contentType: "image/svg+xml; charset=utf-8" }],
+]);
 
 const SESSION_COOKIE = "__Host-quant.admin";
 const SESSION_ABSOLUTE_MS = 8 * 60 * 60 * 1000;
@@ -55,6 +70,17 @@ function sendJson(res, status, body, extraHeaders = {}) {
     "content-length": Buffer.byteLength(payload),
   });
   res.end(payload);
+}
+
+async function sendStaticAsset(res, method, filePath, contentType) {
+  const payload = await readFile(filePath);
+  applySecurityHeaders(res);
+  res.setHeader("content-security-policy", UI_CONTENT_SECURITY_POLICY);
+  res.writeHead(200, {
+    "content-type": contentType,
+    "content-length": payload.byteLength,
+  });
+  res.end(method === "HEAD" ? undefined : payload);
 }
 
 function readJson(req) {
@@ -152,6 +178,7 @@ export function createOpsGateway(options = {}) {
     dbPath = process.env.QUANT_ADMIN_DB_PATH || resolve(".data", "ops-gateway.db"),
     sessionSecret = process.env.QUANT_ADMIN_SESSION_SECRET || "",
     allowedHosts = DEFAULT_ALLOWED_HOSTS,
+    webRoot = DEFAULT_WEB_ROOT,
     sessionAbsoluteMs = SESSION_ABSOLUTE_MS,
     sessionIdleMs = SESSION_IDLE_MS,
     now = () => Date.now(),
@@ -284,6 +311,13 @@ export function createOpsGateway(options = {}) {
 
     if (method === "GET" && pathname === "/healthz") {
       return sendJson(res, 200, { status: "ok", service: "quant-admin/ops-gateway" });
+    }
+
+    if (method === "GET" || method === "HEAD") {
+      const staticAsset = STATIC_UI_ASSETS.get(pathname);
+      if (staticAsset) {
+        return sendStaticAsset(res, method, resolve(webRoot, staticAsset.file), staticAsset.contentType);
+      }
     }
 
     if (method === "POST" && pathname === "/v1/ops/session") {

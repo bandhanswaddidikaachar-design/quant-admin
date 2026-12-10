@@ -503,3 +503,71 @@ test("7. audit log: WAL, immutable append-only rows, hash chain, survives restar
   assert.equal(listed.body.entries.length, 5);
   assert.ok(listed.body.entries.every((entry) => /^[a-f0-9]{64}$/.test(entry.hash)));
 });
+
+test("8. UI host isolation: 200 on ops host with hardened headers, 404 on consumer hosts", async () => {
+  const uiAssets = [
+    { path: "/", contentType: /^text\/html;\s*charset=utf-8$/ },
+    { path: "/index.html", contentType: /^text\/html;\s*charset=utf-8$/ },
+    { path: "/styles.css", contentType: /^text\/css;\s*charset=utf-8$/ },
+    { path: "/app.mjs", contentType: /^text\/javascript;\s*charset=utf-8$/ },
+    { path: "/favicon.svg", contentType: /^image\/svg\+xml;\s*charset=utf-8$/ },
+  ];
+
+  // Zero-emoji hygiene across every shipped web UI asset (Unicode Extended_Pictographic).
+  const emojiRe = /\p{Extended_Pictographic}/u;
+
+  for (const opsHost of ["admin.quantrinity.in", "ops.quantrinity.in"]) {
+    for (const asset of uiAssets) {
+      const res = await request("GET", asset.path, { host: opsHost });
+      assert.equal(res.status, 200, `${opsHost}${asset.path} must return 200`);
+      assert.match(String(res.headers["content-type"]), asset.contentType);
+      assert.equal(res.headers["x-robots-tag"], "noindex, nofollow");
+      assert.equal(res.headers["x-frame-options"], "DENY");
+      assert.equal(res.headers["referrer-policy"], "no-referrer");
+      assert.equal(res.headers["x-content-type-options"], "nosniff");
+      assert.equal(res.headers["cache-control"], "no-store, max-age=0");
+      assert.equal(res.headers["cross-origin-opener-policy"], "same-origin");
+      assert.equal(res.headers["cross-origin-resource-policy"], "same-origin");
+      assert.match(String(res.headers["content-security-policy"]), /frame-ancestors 'none'/);
+      assert.match(String(res.headers["content-security-policy"]), /script-src 'self'/);
+      assert.equal(emojiRe.test(res.text), false, `${asset.path} must contain zero emojis`);
+    }
+  }
+
+  const indexHtml = await request("GET", "/", { host: OPS_HOST });
+  for (const role of ROLES) {
+    assert.ok(indexHtml.text.includes(role), `UI HTML must render role ${role}`);
+  }
+  assert.ok(indexHtml.text.includes("Four-Eyes Dual Approval Queue"));
+  assert.ok(indexHtml.text.includes("0ms Offboard Kill-Switch"));
+  assert.ok(indexHtml.text.includes("Per-Product Admin Plugin Modules"));
+  assert.ok(indexHtml.text.includes("Immutable Hash-Chained Audit Log"));
+
+  const headRes = await request("HEAD", "/index.html", { host: OPS_HOST });
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.text, "");
+
+  for (const consumerHost of [
+    "quantzing.quantrinity.in",
+    "gram.quantrinity.in",
+    "tube.quantrinity.in",
+    "max.quantrinity.in",
+    "ads.quantrinity.in",
+    "attacker.example",
+  ]) {
+    for (const asset of uiAssets) {
+      const blocked = await request("GET", asset.path, { host: consumerHost });
+      assert.equal(blocked.status, 404, `${consumerHost}${asset.path} must return 404`);
+      assert.deepEqual(blocked.body, { error: "not_found" });
+      assert.equal(blocked.headers["x-robots-tag"], "noindex, nofollow");
+      assert.equal(blocked.headers["x-frame-options"], "DENY");
+    }
+
+    const spoofed = await request("GET", "/", {
+      host: consumerHost,
+      headers: { "x-forwarded-host": OPS_HOST },
+    });
+    assert.equal(spoofed.status, 404, "X-Forwarded-Host must never serve the UI on a consumer host");
+    assert.deepEqual(spoofed.body, { error: "not_found" });
+  }
+});

@@ -1,0 +1,1280 @@
+const SESSION_TOKEN_KEY = "quant.admin.sessionToken";
+
+const ROLES = [
+  "super_admin",
+  "l2_trust_safety",
+  "l1_moderator",
+  "verification_ops",
+  "support_agent",
+];
+
+const ALL_ACTIONS = [
+  "case.read",
+  "case.assign",
+  "case.enforce",
+  "account.read",
+  "account.inspect_pii",
+  "account.suspend",
+  "account.ban",
+  "account.unban",
+  "verification.approve",
+  "verification.reject",
+  "plugin.read",
+  "plugin.manage",
+  "api_key.revoke",
+  "approval.read",
+  "approval.approve",
+  "audit.read",
+  "operator.list",
+  "operator.invite",
+  "operator.offboard",
+  "metrics.read",
+];
+
+const EXECUTABLE_ACTIONS = [
+  { id: "case.read", sensitive: false, hint: "Read case details (Direct 200)" },
+  { id: "case.assign", sensitive: false, hint: "Assign case to operator (Direct 200)" },
+  { id: "case.enforce", sensitive: true, hint: "Enforce takedown/strike (Four-Eyes 202)" },
+  { id: "account.read", sensitive: false, hint: "Read masked account view (Direct 200)" },
+  { id: "account.inspect_pii", sensitive: true, hint: "Inspect PII with ticket ref (Four-Eyes 202)" },
+  { id: "account.suspend", sensitive: true, hint: "Suspend account (Four-Eyes 202)" },
+  { id: "account.ban", sensitive: true, hint: "Ban account permanently (Four-Eyes 202)" },
+  { id: "account.unban", sensitive: false, hint: "Unban account (Direct 200)" },
+  { id: "verification.approve", sensitive: true, hint: "Approve verification (Four-Eyes 202)" },
+  { id: "verification.reject", sensitive: true, hint: "Reject verification (Four-Eyes 202)" },
+  { id: "api_key.revoke", sensitive: true, hint: "Revoke product API key (Four-Eyes 202)" },
+];
+
+const SAMPLE_PLUGIN_MANIFEST = {
+  name: "quant-gram-admin",
+  product: "gram",
+  version: "1.0.0",
+  capabilities: [
+    { id: "gram.post.takedown", action: "case.enforce", coreAction: "case.enforce" },
+    { id: "gram.moments.privacy", action: "case.assign" },
+  ],
+  connectors: [
+    { id: "drive-oauth", vaultRef: "openbao://quant/apps/gram/connectors/drive", provider: "quantdrive" },
+  ],
+  aiTiers: { Crust: true, Mantle: true, Core: false, monthlySpendCapUsd: 250 },
+};
+
+const state = {
+  token: sessionStorage.getItem(SESSION_TOKEN_KEY) || "",
+  me: null,
+  approvals: [],
+  operators: [],
+  operatorsDenied: false,
+  plugins: [],
+  pluginFilter: "all",
+  auditEntries: [],
+  auditDenied: false,
+  auditVerify: null,
+  auditSearch: "",
+  auditLimit: 50,
+  expandedAuditSeq: null,
+  activeNav: "all",
+  cmdkSelectedIndex: 0,
+  ttlTimerId: null,
+  confirmHandler: null,
+  lastFocusedElement: null,
+};
+
+// ---- DOM Helpers (XSS-safe: textContent only) ----
+function $(id) {
+  return document.getElementById(id);
+}
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null) continue;
+    if (key === "className") {
+      node.className = value;
+    } else if (key === "text") {
+      node.textContent = String(value);
+    } else if (key === "dataset") {
+      for (const [dk, dv] of Object.entries(value)) node.dataset[dk] = String(dv);
+    } else if (key.startsWith("on") && typeof value === "function") {
+      node.addEventListener(key.slice(2).toLowerCase(), value);
+    } else if (key === "disabled" || key === "hidden") {
+      node[key] = Boolean(value);
+    } else {
+      node.setAttribute(key, String(value));
+    }
+  }
+  for (const child of Array.isArray(children) ? children : [children]) {
+    if (child === undefined || child === null) continue;
+    node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+function svgIcon(paths, size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+const ICONS = {
+  check: () => svgIcon(["M20 6L9 17l-5-5"], 13),
+  x: () => svgIcon(["M18 6L6 18", "M6 6l12 12"], 13),
+  lock: () => svgIcon(["M7 11V7a5 5 0 0 1 10 0v4", "M5 11h14v10H5z"], 13),
+  shieldCheck: () => svgIcon(["M12 3l7 3v5c0 4.5-3 8.4-7 9.8C8 19.4 5 15.5 5 11V6l7-3z", "M9.5 12l1.8 1.8L15 10"], 13),
+  alert: () => svgIcon(["M12 9v4", "M12 17h.01", "M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"], 13),
+  power: () => svgIcon(["M12 2v10", "M18.4 6.6a9 9 0 1 1-12.77.04"], 13),
+};
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function formatUtc(iso) {
+  if (!iso) return "--";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+}
+
+function formatCountdown(iso) {
+  if (!iso) return "--:--:--";
+  const remaining = Math.max(0, Math.floor((new Date(iso).getTime() - Date.now()) / 1000));
+  const h = String(Math.floor(remaining / 3600)).padStart(2, "0");
+  const m = String(Math.floor((remaining % 3600) / 60)).padStart(2, "0");
+  const s = String(remaining % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
+function showToast(message, variant = "info") {
+  const region = $("toast-region");
+  const toast = el("div", { className: `toast toast-${variant}`, text: message });
+  region.appendChild(toast);
+  setTimeout(() => {
+    toast.remove();
+  }, 4500);
+}
+
+// ---- API Client ----
+async function apiFetch(path, { method = "GET", body, headers = {}, skipAuthRedirect = false } = {}) {
+  const reqHeaders = { ...headers };
+  if (state.token) reqHeaders.authorization = `Bearer ${state.token}`;
+  if (body !== undefined) reqHeaders["content-type"] = "application/json";
+
+  const t0 = performance.now();
+  const res = await fetch(path, {
+    method,
+    headers: reqHeaders,
+    credentials: "same-origin",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const latencyMs = Math.round(performance.now() - t0);
+
+  let data = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { raw: text };
+    }
+  }
+
+  if (res.status === 401 && !skipAuthRedirect) {
+    handleSessionInvalidated(data?.error || "session_expired");
+  }
+  return { ok: res.ok, status: res.status, data, latencyMs };
+}
+
+function setToken(token) {
+  state.token = token || "";
+  if (state.token) {
+    sessionStorage.setItem(SESSION_TOKEN_KEY, state.token);
+  } else {
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  }
+}
+
+function handleSessionInvalidated(reason) {
+  setToken("");
+  state.me = null;
+  if (state.ttlTimerId) {
+    clearInterval(state.ttlTimerId);
+    state.ttlTimerId = null;
+  }
+  $("console-shell").hidden = true;
+  $("auth-gate").hidden = false;
+  showAuthError(`Session closed (${reason}). Re-authenticate via Zero Trust or bootstrap secret.`);
+}
+
+function showAuthError(msg) {
+  const box = $("auth-error");
+  if (!msg) {
+    box.hidden = true;
+    box.textContent = "";
+    return;
+  }
+  box.textContent = msg;
+  box.hidden = false;
+}
+
+function hasCap(action) {
+  return Boolean(state.me?.capabilities?.includes(action));
+}
+
+// ---- Auth Flow ----
+async function tryEnterConsole() {
+  const res = await apiFetch("/v1/ops/me", { skipAuthRedirect: true });
+  if (!res.ok) {
+    setToken("");
+    $("auth-gate").hidden = false;
+    $("console-shell").hidden = true;
+    return false;
+  }
+  state.me = res.data;
+  showAuthError("");
+  $("auth-gate").hidden = true;
+  $("console-shell").hidden = false;
+  renderHeaderAndRbac();
+  populateActionSelect();
+  startSessionTtlTicker();
+  await refreshAll();
+  return true;
+}
+
+function startSessionTtlTicker() {
+  if (state.ttlTimerId) clearInterval(state.ttlTimerId);
+  const update = () => {
+    const ttlEl = $("staff-ttl");
+    if (ttlEl && state.me?.session?.expiresAt) {
+      ttlEl.textContent = formatCountdown(state.me.session.expiresAt);
+    }
+  };
+  update();
+  state.ttlTimerId = setInterval(update, 1000);
+}
+
+// ---- Data Loading ----
+async function refreshAll() {
+  if (!state.me) return;
+
+  const [healthRes, meRes, approvalsRes, operatorsRes, pluginsRes, auditRes, verifyRes] = await Promise.all([
+    apiFetch("/healthz", { skipAuthRedirect: true }),
+    apiFetch("/v1/ops/me"),
+    apiFetch("/v1/ops/approvals"),
+    apiFetch("/v1/ops/operators"),
+    apiFetch("/v1/ops/plugins"),
+    apiFetch(`/v1/ops/audit?limit=${state.auditLimit}`),
+    apiFetch("/v1/ops/audit/verify"),
+  ]);
+
+  if (healthRes.ok) {
+    $("health-latency").textContent = `${healthRes.latencyMs} ms`;
+  }
+  if (!meRes.ok) return;
+  state.me = meRes.data;
+
+  state.approvals = approvalsRes.ok ? approvalsRes.data.approvals || [] : [];
+
+  if (operatorsRes.status === 403) {
+    state.operatorsDenied = true;
+    state.operators = [];
+  } else if (operatorsRes.ok) {
+    state.operatorsDenied = false;
+    state.operators = operatorsRes.data.operators || [];
+  }
+
+  state.plugins = pluginsRes.ok ? pluginsRes.data.plugins || [] : [];
+
+  if (auditRes.status === 403 || verifyRes.status === 403) {
+    state.auditDenied = true;
+    state.auditEntries = [];
+    state.auditVerify = null;
+  } else {
+    state.auditDenied = false;
+    if (auditRes.ok) state.auditEntries = auditRes.data.entries || [];
+    if (verifyRes.ok) state.auditVerify = verifyRes.data;
+  }
+
+  renderAll();
+}
+
+function renderAll() {
+  renderHeaderAndRbac();
+  renderKpis();
+  renderApprovals();
+  renderOperators();
+  renderPlugins();
+  renderAudit();
+  applySectionVisibility();
+}
+
+function renderHeaderAndRbac() {
+  const op = state.me?.operator;
+  if (!op) return;
+  const host = window.location.host || "admin.quantrinity.in";
+  $("rail-host").textContent = host;
+  $("staff-display-name").textContent = op.displayName;
+  $("staff-id").textContent = op.id;
+  $("staff-token-version").textContent = `v${op.tokenVersion}`;
+  $("staff-avatar").textContent = op.displayName
+    .split(/\s+/)
+    .map((w) => w[0] || "")
+    .join("")
+    .slice(0, 2)
+    .toUpperCase() || "OP";
+
+  const caps = new Set(state.me.capabilities || []);
+  $("rbac-cap-count").textContent = `${caps.size}/${ALL_ACTIONS.length}`;
+  $("rbac-drawer-role").textContent = op.role;
+  $("rbac-active-summary").textContent = `Active role: ${op.role} (${caps.size} granted capabilities)`;
+
+  const rolePills = $("role-pills").querySelectorAll(".role-pill");
+  for (const pill of rolePills) {
+    pill.classList.toggle("is-active", pill.dataset.role === op.role);
+  }
+
+  const grid = $("rbac-capabilities-grid");
+  clearNode(grid);
+  for (const action of ALL_ACTIONS) {
+    const allowed = caps.has(action);
+    grid.appendChild(
+      el("div", { className: `cap-chip ${allowed ? "is-allowed" : "is-denied"}` }, [
+        el("span", { text: action }),
+        allowed ? ICONS.check() : ICONS.lock(),
+      ]),
+    );
+  }
+
+  // Toggle super_admin management controls visibly
+  $("btn-toggle-invite").disabled = !hasCap("operator.invite");
+  $("btn-toggle-plugin-form").disabled = !hasCap("plugin.manage");
+}
+
+function renderKpis() {
+  $("nav-count-approvals").textContent = String(state.approvals.length);
+  $("kpi-approvals").textContent = String(state.approvals.length);
+  $("kpi-approvals-meta").textContent = hasCap("approval.approve")
+    ? "Awaiting your distinct second approval"
+    : "Approval execution restricted by role";
+
+  if (state.operatorsDenied) {
+    $("nav-count-operators").textContent = "--";
+    $("kpi-operators").textContent = "RBAC";
+    $("kpi-operators-meta").textContent = "super_admin required for operator directory";
+  } else {
+    const activeCount = state.operators.filter((o) => o.status === "active").length;
+    const offboardedCount = state.operators.length - activeCount;
+    $("nav-count-operators").textContent = String(state.operators.length);
+    $("kpi-operators").textContent = `${activeCount} / ${state.operators.length}`;
+    $("kpi-operators-meta").textContent = `${offboardedCount} offboarded · 0ms kill-switch ready`;
+  }
+
+  const vaultCount = state.plugins.reduce((acc, p) => acc + (p.manifest?.connectors?.length || 0), 0);
+  $("nav-count-plugins").textContent = String(state.plugins.length);
+  $("kpi-plugins").textContent = String(state.plugins.length);
+  $("kpi-plugins-meta").textContent = `${vaultCount} masked OpenBao vault ref(s)`;
+
+  if (state.auditDenied) {
+    $("nav-count-audit").textContent = "--";
+    $("kpi-audit").textContent = "RBAC";
+    $("kpi-audit-meta").textContent = "audit.read requires super_admin or l2_trust_safety";
+  } else if (state.auditVerify) {
+    $("nav-count-audit").textContent = String(state.auditVerify.count);
+    $("kpi-audit").textContent = state.auditVerify.ok ? "VERIFIED" : "BROKEN";
+    $("kpi-audit-meta").textContent = `${state.auditVerify.count} rows · head ${(state.auditVerify.headHash || "").slice(0, 12)}`;
+  }
+}
+
+function populateActionSelect() {
+  const select = $("dispatch-action");
+  const current = select.value;
+  clearNode(select);
+  for (const item of EXECUTABLE_ACTIONS) {
+    const permitted = hasCap(item.id);
+    const label = `${item.id} · ${item.sensitive ? "Four-Eyes 202" : "Direct 200"} · ${permitted ? "Permitted" : "Denied (403)"}`;
+    select.appendChild(el("option", { value: item.id, text: label }));
+  }
+  if (current && EXECUTABLE_ACTIONS.some((a) => a.id === current)) {
+    select.value = current;
+  }
+  updateDispatchHint();
+}
+
+function updateDispatchHint() {
+  const actionId = $("dispatch-action").value;
+  const meta = EXECUTABLE_ACTIONS.find((a) => a.id === actionId);
+  if (!meta) return;
+  const permitted = hasCap(actionId);
+  $("dispatch-action-hint").textContent = permitted
+    ? meta.hint
+    : `${meta.hint} — Active role (${state.me?.operator?.role}) lacks capability; server will deny with 403 and audit.`;
+}
+
+function renderApprovals() {
+  const container = $("approvals-container");
+  clearNode(container);
+  $("approvals-badge").textContent = `${state.approvals.length} Pending`;
+
+  if (!hasCap("approval.approve")) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Approvals queue hidden for current role" }),
+        el("span", {
+          text: `Role "${state.me?.operator?.role}" does not hold approval.approve. Pending Four-Eyes items remain invisible to non-approvers.`,
+        }),
+      ]),
+    );
+    return;
+  }
+
+  if (state.approvals.length === 0) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No pending Four-Eyes requests awaiting your second approval" }),
+        el("span", {
+          text: "Requests you submit are excluded from your own queue to enforce dual control.",
+        }),
+        el("ol", { className: "empty-steps" }, [
+          el("li", { text: "Operator A dispatches a sensitive action (returns 202 pending_approval)." }),
+          el("li", { text: "Operator B (distinct authorized identity) reviews and approves or rejects here." }),
+        ]),
+      ]),
+    );
+    return;
+  }
+
+  for (const item of state.approvals) {
+    const card = el("article", { className: "approval-card" }, [
+      el("div", { className: "approval-top" }, [
+        el("div", { className: "brand-row" }, [
+          el("span", { className: "badge badge-amber mono", text: item.action }),
+          el("strong", { className: "mono", text: item.target }),
+        ]),
+        el("span", { className: "muted mono tabular", text: formatUtc(item.createdAt) }),
+      ]),
+      el("div", { className: "approval-meta-grid" }, [
+        el("div", { className: "meta-kv" }, [
+          el("span", { className: "meta-k", text: "Requester (1st Operator)" }),
+          el("span", { className: "meta-v mono", text: `${item.requestedBy} (${item.requestedRole})` }),
+        ]),
+        el("div", { className: "meta-kv" }, [
+          el("span", { className: "meta-k", text: "Second Approver (You)" }),
+          el("span", { className: "meta-v mono", text: `${state.me.operator.id} (${state.me.operator.role})` }),
+        ]),
+        el("div", { className: "meta-kv" }, [
+          el("span", { className: "meta-k", text: "Ticket Reference" }),
+          el("span", { className: "meta-v mono", text: item.ticketRef || "none" }),
+        ]),
+        el("div", { className: "meta-kv" }, [
+          el("span", { className: "meta-k", text: "Reason" }),
+          el("span", { className: "meta-v", text: item.reason || "No reason supplied" }),
+        ]),
+      ]),
+      el("pre", { className: "code-block", text: JSON.stringify(item.payload ?? {}, null, 2) }),
+      el("div", { className: "approval-actions" }, [
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-danger-outline btn-sm",
+            onClick: () => promptApprovalDecision(item, "reject"),
+          },
+          [ICONS.x(), el("span", { text: "Reject" })],
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-success-outline btn-sm",
+            onClick: () => promptApprovalDecision(item, "approve"),
+          },
+          [ICONS.shieldCheck(), el("span", { text: "Approve & Execute" })],
+        ),
+      ]),
+    ]);
+    container.appendChild(card);
+  }
+}
+
+function promptApprovalDecision(approval, decision) {
+  const isApprove = decision === "approve";
+  openConfirmModal({
+    badge: isApprove ? "FOUR-EYES EXECUTE" : "FOUR-EYES REJECT",
+    badgeClass: isApprove ? "badge-amber" : "badge-danger",
+    title: isApprove ? `Execute ${approval.action}?` : `Reject ${approval.action}?`,
+    desc: isApprove
+      ? "Both requester and your second-approver identity will be permanently recorded in the hash-chained audit log."
+      : "Rejecting closes this pending request and logs the decision to the audit trail.",
+    details: [
+      `Approval ID: ${approval.id}`,
+      `Action:      ${approval.action}`,
+      `Target:      ${approval.target}`,
+      `Requester:   ${approval.requestedBy} (${approval.requestedRole})`,
+      `Approver:    ${state.me.operator.id} (${state.me.operator.role})`,
+      `Ticket Ref:  ${approval.ticketRef || "none"}`,
+    ].join("\n"),
+    confirmLabel: isApprove ? "Approve & Execute" : "Reject Request",
+    confirmClass: isApprove ? "btn-primary" : "btn-danger",
+    onConfirm: async () => {
+      const res = await apiFetch(`/v1/ops/approvals/${encodeURIComponent(approval.id)}/${decision}`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        showToast(`Decision failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+        return;
+      }
+      showToast(
+        isApprove
+          ? `Executed ${res.data.action} (audit ${res.data.auditId.slice(0, 8)})`
+          : `Rejected ${res.data.action} (audit ${res.data.auditId.slice(0, 8)})`,
+        "success",
+      );
+      await refreshAll();
+    },
+  });
+}
+
+function renderOperators() {
+  const container = $("operators-container");
+  clearNode(container);
+
+  if (state.operatorsDenied) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "403 Forbidden — operator.list capability required" }),
+        el("span", {
+          text: `Role "${state.me?.operator?.role}" cannot enumerate or offboard staff operators. Only super_admin may invoke the 0ms kill-switch.`,
+        }),
+      ]),
+    );
+    return;
+  }
+
+  if (state.operators.length === 0) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No operators registered" }),
+        el("span", { text: "Use Invite Operator to onboard staff accounts." }),
+      ]),
+    );
+    return;
+  }
+
+  const tbody = el("tbody");
+  for (const op of state.operators) {
+    const isActive = op.status === "active";
+    const statusBadge = el("span", { className: `badge ${isActive ? "badge-success" : "badge-danger"}` }, [
+      isActive ? ICONS.check() : ICONS.alert(),
+      el("span", { text: op.status }),
+    ]);
+
+    const killBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-danger-outline btn-sm",
+        disabled: !isActive || !hasCap("operator.offboard"),
+        onClick: () => promptOffboard(op),
+      },
+      [ICONS.power(), el("span", { text: isActive ? "0ms Offboard" : "Offboarded" })],
+    );
+
+    tbody.appendChild(
+      el("tr", {}, [
+        el("td", { dataset: { label: "Operator ID" }, className: "mono", text: op.id }),
+        el("td", { dataset: { label: "Display Name" }, text: op.displayName }),
+        el("td", { dataset: { label: "Role" } }, [el("span", { className: "badge badge-muted mono", text: op.role })]),
+        el("td", { dataset: { label: "Status" } }, [statusBadge]),
+        el("td", { dataset: { label: "Token Ver" }, className: "mono tabular", text: `v${op.tokenVersion}` }),
+        el("td", { dataset: { label: "Created" }, className: "mono tabular", text: formatUtc(op.createdAt) }),
+        el("td", { dataset: { label: "Offboarded" }, className: "mono tabular", text: formatUtc(op.offboardedAt) }),
+        el("td", { dataset: { label: "Kill-Switch" } }, [killBtn]),
+      ]),
+    );
+  }
+
+  container.appendChild(
+    el("div", { className: "table-wrap" }, [
+      el("table", { className: "ops-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "Operator ID" }),
+            el("th", { text: "Display Name" }),
+            el("th", { text: "Role" }),
+            el("th", { text: "Status" }),
+            el("th", { text: "Token Ver" }),
+            el("th", { text: "Created" }),
+            el("th", { text: "Offboarded" }),
+            el("th", { text: "Kill-Switch" }),
+          ]),
+        ]),
+        tbody,
+      ]),
+    ]),
+  );
+}
+
+function promptOffboard(op) {
+  openConfirmModal({
+    badge: "0MS KILL-SWITCH",
+    badgeClass: "badge-danger",
+    title: `Immediately offboard ${op.id}?`,
+    desc: "Increments tokenVersion synchronously, marks operator offboarded, and purges all active sessions. Every previously valid token returns 401 on the next request.",
+    details: [
+      `Operator ID:     ${op.id}`,
+      `Display Name:    ${op.displayName}`,
+      `Role:            ${op.role}`,
+      `Current Version: v${op.tokenVersion} -> v${op.tokenVersion + 1}`,
+    ].join("\n"),
+    confirmLabel: "Execute 0ms Offboard",
+    confirmClass: "btn-danger",
+    onConfirm: async () => {
+      const res = await apiFetch(`/v1/ops/operators/${encodeURIComponent(op.id)}/offboard`, { method: "POST" });
+      if (!res.ok) {
+        showToast(`Offboard failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+        return;
+      }
+      const banner = $("operators-kill-banner");
+      banner.textContent = `0ms kill-switch executed for ${res.data.operatorId} in ${res.latencyMs} ms · tokenVersion v${res.data.tokenVersion} · purged ${res.data.purgedSessions} session(s).`;
+      banner.hidden = false;
+      showToast(`Offboarded ${res.data.operatorId} (${res.latencyMs} ms)`, "success");
+      await refreshAll();
+    },
+  });
+}
+
+function renderPlugins() {
+  const container = $("plugins-container");
+  clearNode(container);
+
+  const filtered =
+    state.pluginFilter === "all"
+      ? state.plugins
+      : state.plugins.filter((p) => p.product === state.pluginFilter);
+
+  if (filtered.length === 0) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No product admin plugins registered for this filter" }),
+        el("span", {
+          text: "Product modules (gram, tube, max, ads, platform) declare capability manifests with masked OpenBao vault references and AI gateway tier limits.",
+        }),
+      ]),
+    );
+    return;
+  }
+
+  for (const plugin of filtered) {
+    const manifest = plugin.manifest || {};
+    const capabilities = manifest.capabilities || [];
+    const connectors = manifest.connectors || [];
+    const tiers = manifest.aiTiers || {};
+
+    const capNodes = capabilities.map((cap) =>
+      el("span", {
+        className: "badge badge-muted mono",
+        text: cap.coreAction ? `${cap.id} -> ${cap.coreAction}` : `${cap.id} (${cap.action})`,
+      }),
+    );
+
+    const vaultNodes =
+      connectors.length === 0
+        ? [el("span", { className: "muted", text: "No connectors declared" })]
+        : connectors.map((conn) =>
+            el("div", { className: "vault-item" }, [
+              el("div", { className: "vault-item-top" }, [
+                el("strong", { className: "mono", text: conn.id }),
+                el("span", { className: "badge badge-info", text: conn.provider || "connector" }),
+              ]),
+              el("code", { className: "vault-ref mono", text: conn.vaultRefMasked || "openbao://***/***" }),
+            ]),
+          );
+
+    const tierChips = ["Crust", "Mantle", "Core"].map((tierName) => {
+      const enabled = Boolean(tiers[tierName]);
+      return el("span", { className: `badge ${enabled ? "badge-success" : "badge-muted"}` }, [
+        enabled ? ICONS.check() : ICONS.x(),
+        el("span", { text: tierName }),
+      ]);
+    });
+    if (typeof tiers.monthlySpendCapUsd === "number") {
+      tierChips.push(
+        el("span", {
+          className: "badge badge-amber mono tabular",
+          text: `Cap $${tiers.monthlySpendCapUsd.toFixed(2)}/mo`,
+        }),
+      );
+    }
+
+    container.appendChild(
+      el("article", { className: "plugin-card" }, [
+        el("div", { className: "plugin-head" }, [
+          el("div", {}, [
+            el("div", { className: "plugin-name mono", text: plugin.name }),
+            el("div", { className: "muted mono tabular", text: `v${plugin.version} · by ${plugin.registeredBy}` }),
+          ]),
+          el("span", { className: "badge badge-amber mono", text: plugin.product }),
+        ]),
+        el("div", {}, [
+          el("div", { className: "plugin-sub-title", text: "Capabilities" }),
+          el("div", { className: "tier-row" }, capNodes),
+        ]),
+        el("div", {}, [
+          el("div", { className: "plugin-sub-title", text: "OpenBao Vault Refs (Masked Only)" }),
+          el("div", { className: "vault-list" }, vaultNodes),
+        ]),
+        el("div", {}, [
+          el("div", { className: "plugin-sub-title", text: "AI Gateway Tiers (ADR-026)" }),
+          el("div", { className: "tier-row" }, tierChips),
+        ]),
+      ]),
+    );
+  }
+}
+
+function renderAudit() {
+  const container = $("audit-container");
+  clearNode(container);
+
+  const badge = $("audit-verify-badge");
+  const countEl = $("audit-verify-count");
+  const headEl = $("audit-head-hash");
+
+  if (state.auditDenied) {
+    badge.className = "badge badge-muted";
+    badge.textContent = "RBAC RESTRICTED";
+    countEl.textContent = "-- records";
+    headEl.textContent = "Requires audit.read";
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "403 Forbidden — audit.read capability required" }),
+        el("span", {
+          text: `Role "${state.me?.operator?.role}" cannot read the immutable audit ledger. Available to super_admin and l2_trust_safety.`,
+        }),
+      ]),
+    );
+    return;
+  }
+
+  if (state.auditVerify) {
+    badge.className = `badge ${state.auditVerify.ok ? "badge-success" : "badge-danger"}`;
+    badge.textContent = state.auditVerify.ok ? "CHAIN VERIFIED" : `BROKEN AT SEQ ${state.auditVerify.brokenAt}`;
+    countEl.textContent = `${state.auditVerify.count} immutable row(s)`;
+    headEl.textContent = state.auditVerify.headHash || "--";
+  }
+
+  const query = state.auditSearch.trim().toLowerCase();
+  const entries = !query
+    ? state.auditEntries
+    : state.auditEntries.filter((e) =>
+        [e.actorId, e.actorRole, e.action, e.target, e.outcome, e.ticketRef, e.hash]
+          .filter(Boolean)
+          .some((val) => String(val).toLowerCase().includes(query)),
+      );
+
+  if (entries.length === 0) {
+    container.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No matching audit records" }),
+        el("span", { text: "Adjust the filter query or perform an audited operation." }),
+      ]),
+    );
+    return;
+  }
+
+  const tbody = el("tbody");
+  for (const entry of entries) {
+    const outcomeClass =
+      entry.outcome === "executed" || entry.outcome === "success"
+        ? "badge-success"
+        : entry.outcome === "pending_approval"
+          ? "badge-amber"
+          : entry.outcome === "denied" || entry.outcome === "rejected"
+            ? "badge-danger"
+            : "badge-muted";
+
+    const row = el(
+      "tr",
+      {
+        className: "audit-row-clickable",
+        tabindex: "0",
+        onClick: () => {
+          state.expandedAuditSeq = state.expandedAuditSeq === entry.seq ? null : entry.seq;
+          renderAudit();
+        },
+        onKeydown: (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            state.expandedAuditSeq = state.expandedAuditSeq === entry.seq ? null : entry.seq;
+            renderAudit();
+          }
+        },
+      },
+      [
+        el("td", { dataset: { label: "Seq" }, className: "mono tabular", text: `#${entry.seq}` }),
+        el("td", { dataset: { label: "Timestamp (UTC)" }, className: "mono tabular", text: formatUtc(entry.ts) }),
+        el("td", { dataset: { label: "Actor" }, className: "mono", text: `${entry.actorId} (${entry.actorRole})` }),
+        el("td", { dataset: { label: "Action" }, className: "mono", text: entry.action }),
+        el("td", { dataset: { label: "Target" }, className: "mono", text: entry.target || "--" }),
+        el("td", { dataset: { label: "Outcome" } }, [
+          el("span", { className: `badge ${outcomeClass}` }, [
+            entry.outcome === "denied" || entry.outcome === "rejected" ? ICONS.alert() : ICONS.check(),
+            el("span", { text: entry.outcome }),
+          ]),
+        ]),
+        el("td", { dataset: { label: "Ticket" }, className: "mono", text: entry.ticketRef || "--" }),
+        el("td", { dataset: { label: "Hash" }, className: "mono tabular", text: `${entry.hash.slice(0, 12)}...` }),
+      ],
+    );
+    tbody.appendChild(row);
+
+    if (state.expandedAuditSeq === entry.seq) {
+      const detailText = JSON.stringify(
+        {
+          id: entry.id,
+          sessionId: entry.sessionId,
+          ip: entry.ip,
+          reason: entry.reason,
+          prevHash: entry.prevHash,
+          hash: entry.hash,
+          metadata: entry.metadata,
+        },
+        null,
+        2,
+      );
+      tbody.appendChild(
+        el("tr", { className: "audit-detail-row" }, [
+          el("td", { colspan: "8" }, [el("pre", { className: "code-block", text: detailText })]),
+        ]),
+      );
+    }
+  }
+
+  container.appendChild(
+    el("div", { className: "table-wrap" }, [
+      el("table", { className: "ops-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "Seq" }),
+            el("th", { text: "Timestamp (UTC)" }),
+            el("th", { text: "Actor" }),
+            el("th", { text: "Action" }),
+            el("th", { text: "Target" }),
+            el("th", { text: "Outcome" }),
+            el("th", { text: "Ticket" }),
+            el("th", { text: "SHA-256 Hash" }),
+          ]),
+        ]),
+        tbody,
+      ]),
+    ]),
+  );
+}
+
+// ---- Navigation & Command Palette ----
+function setActiveNav(nav) {
+  state.activeNav = nav;
+  for (const btn of document.querySelectorAll(".rail-nav .nav-item")) {
+    btn.classList.toggle("is-active", btn.dataset.nav === nav);
+  }
+  applySectionVisibility();
+  closeMobileRail();
+}
+
+function applySectionVisibility() {
+  const sections = document.querySelectorAll("main.workspace [data-section]");
+  for (const sec of sections) {
+    sec.hidden = state.activeNav !== "all" && sec.dataset.section !== state.activeNav;
+  }
+}
+
+function openMobileRail() {
+  $("left-rail").classList.add("is-open");
+  $("mobile-backdrop").hidden = false;
+}
+
+function closeMobileRail() {
+  $("left-rail").classList.remove("is-open");
+  $("mobile-backdrop").hidden = true;
+}
+
+function getCommandItems() {
+  return [
+    { label: "View: Operations Overview", hint: "All modules", run: () => setActiveNav("all") },
+    { label: "View: Four-Eyes Dual Approval Queue", hint: "Approvals & Dispatch", run: () => setActiveNav("approvals") },
+    { label: "View: Staff Operators & 0ms Kill-Switch", hint: "Offboard control", run: () => setActiveNav("operators") },
+    { label: "View: Per-Product Admin Plugins", hint: "Vault refs & AI tiers", run: () => setActiveNav("plugins") },
+    { label: "View: Immutable Audit Log", hint: "SHA-256 chain", run: () => setActiveNav("audit") },
+    { label: "Action: Verify Audit Hash Chain", hint: "GET /v1/ops/audit/verify", run: () => verifyAuditNow() },
+    { label: "Action: Toggle RBAC Capability Matrix", hint: "5-role allowlist", run: () => toggleRbacDrawer() },
+    { label: "Action: Sync Console Data", hint: "Refresh all endpoints", run: () => refreshAll() },
+    { label: "Session: Revoke Staff Session", hint: "Sign out", run: () => logoutSession() },
+  ];
+}
+
+function openCmdk() {
+  state.lastFocusedElement = document.activeElement;
+  state.cmdkSelectedIndex = 0;
+  $("cmdk-input").value = "";
+  renderCmdkList();
+  $("cmdk-modal").hidden = false;
+  $("cmdk-input").focus();
+}
+
+function closeCmdk() {
+  $("cmdk-modal").hidden = true;
+  if (state.lastFocusedElement && typeof state.lastFocusedElement.focus === "function") {
+    state.lastFocusedElement.focus();
+  }
+}
+
+function renderCmdkList() {
+  const query = $("cmdk-input").value.trim().toLowerCase();
+  const items = getCommandItems().filter(
+    (item) => !query || item.label.toLowerCase().includes(query) || item.hint.toLowerCase().includes(query),
+  );
+  if (state.cmdkSelectedIndex >= items.length) state.cmdkSelectedIndex = 0;
+
+  const list = $("cmdk-list");
+  clearNode(list);
+  items.forEach((item, idx) => {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: `cmdk-item ${idx === state.cmdkSelectedIndex ? "is-selected" : ""}`,
+        onClick: () => {
+          closeCmdk();
+          item.run();
+        },
+      },
+      [el("span", { text: item.label }), el("span", { className: "muted mono", text: item.hint })],
+    );
+    list.appendChild(el("li", { role: "option" }, [btn]));
+  });
+}
+
+function openConfirmModal({ badge, badgeClass, title, desc, details, confirmLabel, confirmClass, onConfirm }) {
+  state.lastFocusedElement = document.activeElement;
+  state.confirmHandler = onConfirm;
+  const badgeEl = $("confirm-risk-badge");
+  badgeEl.className = `badge ${badgeClass}`;
+  badgeEl.textContent = badge;
+  $("confirm-title").textContent = title;
+  $("confirm-desc").textContent = desc;
+  $("confirm-details").textContent = details;
+  const proceed = $("btn-confirm-proceed");
+  proceed.className = `btn ${confirmClass}`;
+  proceed.textContent = confirmLabel;
+  $("confirm-modal").hidden = false;
+  $("btn-confirm-cancel").focus();
+}
+
+function closeConfirmModal() {
+  $("confirm-modal").hidden = true;
+  state.confirmHandler = null;
+  if (state.lastFocusedElement && typeof state.lastFocusedElement.focus === "function") {
+    state.lastFocusedElement.focus();
+  }
+}
+
+function toggleRbacDrawer() {
+  const drawer = $("rbac-matrix-drawer");
+  const btn = $("btn-rbac-toggle");
+  const nextHidden = !drawer.hidden;
+  drawer.hidden = nextHidden;
+  btn.setAttribute("aria-expanded", String(!nextHidden));
+}
+
+async function verifyAuditNow() {
+  const res = await apiFetch("/v1/ops/audit/verify");
+  if (!res.ok) {
+    showToast(`Audit verify failed (${res.status}): ${res.data?.error || "forbidden"}`, "danger");
+    return;
+  }
+  state.auditVerify = res.data;
+  renderKpis();
+  renderAudit();
+  showToast(
+    res.data.ok
+      ? `Audit chain verified (${res.data.count} rows, ${res.latencyMs} ms)`
+      : `Audit chain broken at seq ${res.data.brokenAt}`,
+    res.data.ok ? "success" : "danger",
+  );
+}
+
+async function logoutSession() {
+  await apiFetch("/v1/ops/session/logout", { method: "POST", skipAuthRedirect: true });
+  setToken("");
+  state.me = null;
+  if (state.ttlTimerId) {
+    clearInterval(state.ttlTimerId);
+    state.ttlTimerId = null;
+  }
+  $("console-shell").hidden = true;
+  $("auth-gate").hidden = false;
+  showAuthError("");
+  showToast("Staff session revoked", "info");
+}
+
+// ---- Wire Events ----
+function bindEvents() {
+  $("auth-host-label").textContent = window.location.host || "admin.quantrinity.in";
+  $("plugin-manifest-json").value = JSON.stringify(SAMPLE_PLUGIN_MANIFEST, null, 2);
+
+  // Auth mode tabs
+  for (const tab of document.querySelectorAll(".auth-tab")) {
+    tab.addEventListener("click", () => {
+      const mode = tab.dataset.authMode;
+      for (const t of document.querySelectorAll(".auth-tab")) {
+        const active = t.dataset.authMode === mode;
+        t.classList.toggle("is-active", active);
+        t.setAttribute("aria-selected", String(active));
+      }
+      $("form-mint").hidden = mode !== "mint";
+      $("form-bearer").hidden = mode !== "bearer";
+      showAuthError("");
+    });
+  }
+
+  $("form-mint").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    showAuthError("");
+    const operatorId = $("mint-operator-id").value.trim();
+    const secret = $("mint-secret").value;
+    const res = await apiFetch("/v1/ops/session", {
+      method: "POST",
+      headers: { "x-ops-session-secret": secret },
+      body: { operatorId },
+      skipAuthRedirect: true,
+    });
+    if (!res.ok) {
+      showAuthError(`Authentication denied (${res.status}): ${res.data?.error || "failed"}`);
+      return;
+    }
+    $("mint-secret").value = "";
+    setToken(res.data.token);
+    await tryEnterConsole();
+  });
+
+  $("form-bearer").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    showAuthError("");
+    const token = $("bearer-token").value.trim();
+    if (!token) return;
+    setToken(token);
+    const entered = await tryEnterConsole();
+    if (!entered) {
+      showAuthError("Token rejected (401 invalid_session or expired).");
+    } else {
+      $("bearer-token").value = "";
+    }
+  });
+
+  $("btn-logout").addEventListener("click", logoutSession);
+  $("btn-refresh-all").addEventListener("click", () => refreshAll());
+  $("btn-rbac-toggle").addEventListener("click", toggleRbacDrawer);
+  $("btn-verify-audit").addEventListener("click", verifyAuditNow);
+
+  $("btn-open-rail").addEventListener("click", openMobileRail);
+  $("btn-close-rail").addEventListener("click", closeMobileRail);
+  $("mobile-backdrop").addEventListener("click", closeMobileRail);
+
+  for (const btn of document.querySelectorAll(".rail-nav .nav-item")) {
+    btn.addEventListener("click", () => setActiveNav(btn.dataset.nav));
+  }
+
+  // Dispatch action
+  $("dispatch-action").addEventListener("change", updateDispatchHint);
+  $("form-dispatch").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const action = $("dispatch-action").value;
+    const target = $("dispatch-target").value.trim();
+    const ticketRef = $("dispatch-ticket").value.trim() || null;
+    const reason = $("dispatch-reason").value.trim() || null;
+    let payload = {};
+    const rawPayload = $("dispatch-payload").value.trim();
+    if (rawPayload) {
+      try {
+        payload = JSON.parse(rawPayload);
+      } catch {
+        showToast("Invalid JSON in payload field", "danger");
+        return;
+      }
+    }
+
+    const res = await apiFetch("/v1/ops/actions", {
+      method: "POST",
+      body: { action, target, ticketRef, reason, payload },
+    });
+
+    const box = $("dispatch-result");
+    box.hidden = false;
+    clearNode(box);
+
+    if (res.status === 202) {
+      box.className = "result-box alert alert-info";
+      box.appendChild(
+        el("div", {
+          text: `202 Pending Four-Eyes Approval · approvalId=${res.data.approvalId} · requestedBy=${res.data.requestedBy}. A second authorized operator must approve.`,
+        }),
+      );
+      showToast("Sensitive action queued for Four-Eyes approval", "info");
+    } else if (res.ok) {
+      box.className = "result-box alert alert-success";
+      box.appendChild(el("div", { text: `200 Executed · auditId=${res.data.auditId}` }));
+      showToast(`Executed ${action}`, "success");
+    } else {
+      box.className = "result-box alert alert-danger";
+      box.appendChild(el("div", { text: `${res.status} Denied · ${res.data?.error || "error"}` }));
+      showToast(`Action rejected (${res.status}): ${res.data?.error || "error"}`, "danger");
+    }
+    await refreshAll();
+  });
+
+  // Invite operator
+  $("btn-toggle-invite").addEventListener("click", () => {
+    $("form-invite-operator").hidden = !$("form-invite-operator").hidden;
+  });
+  $("btn-cancel-invite").addEventListener("click", () => {
+    $("form-invite-operator").hidden = true;
+  });
+  $("form-invite-operator").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const id = $("invite-id").value.trim();
+    const displayName = $("invite-name").value.trim();
+    const role = $("invite-role").value;
+    const res = await apiFetch("/v1/ops/operators", {
+      method: "POST",
+      body: { id, displayName, role },
+    });
+    if (!res.ok) {
+      showToast(`Invite failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+      return;
+    }
+    $("form-invite-operator").reset();
+    $("form-invite-operator").hidden = true;
+    showToast(`Invited ${res.data.operator.id} (${res.data.operator.role})`, "success");
+    await refreshAll();
+  });
+
+  // Plugins filter & register
+  for (const chip of document.querySelectorAll("#plugin-filter-chips .chip")) {
+    chip.addEventListener("click", () => {
+      state.pluginFilter = chip.dataset.product;
+      for (const c of document.querySelectorAll("#plugin-filter-chips .chip")) {
+        c.classList.toggle("is-active", c.dataset.product === state.pluginFilter);
+      }
+      renderPlugins();
+    });
+  }
+
+  $("btn-toggle-plugin-form").addEventListener("click", () => {
+    $("form-register-plugin").hidden = !$("form-register-plugin").hidden;
+  });
+  $("btn-cancel-plugin").addEventListener("click", () => {
+    $("form-register-plugin").hidden = true;
+  });
+  $("form-register-plugin").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    let plugin;
+    try {
+      plugin = JSON.parse($("plugin-manifest-json").value);
+    } catch {
+      showToast("Plugin manifest must be valid JSON", "danger");
+      return;
+    }
+    const res = await apiFetch("/v1/ops/plugins", {
+      method: "POST",
+      body: { plugin },
+    });
+    if (!res.ok) {
+      const details = Array.isArray(res.data?.details) ? `: ${res.data.details.join(", ")}` : "";
+      showToast(`Plugin rejected (${res.status}) ${res.data?.error || ""}${details}`, "danger");
+      return;
+    }
+    $("form-register-plugin").hidden = true;
+    showToast(`Registered plugin ${res.data.plugin.name}`, "success");
+    await refreshAll();
+  });
+
+  // Audit controls
+  $("audit-limit").addEventListener("change", async () => {
+    state.auditLimit = Number($("audit-limit").value) || 50;
+    await refreshAll();
+  });
+  $("audit-search").addEventListener("input", () => {
+    state.auditSearch = $("audit-search").value;
+    renderAudit();
+  });
+
+  // Command palette & Modals
+  $("btn-cmdk").addEventListener("click", openCmdk);
+  $("cmdk-modal").addEventListener("click", (ev) => {
+    if (ev.target === $("cmdk-modal")) closeCmdk();
+  });
+  $("cmdk-input").addEventListener("input", () => {
+    state.cmdkSelectedIndex = 0;
+    renderCmdkList();
+  });
+  $("cmdk-input").addEventListener("keydown", (ev) => {
+    const items = $("cmdk-list").querySelectorAll(".cmdk-item");
+    if (ev.key === "ArrowDown" && items.length > 0) {
+      ev.preventDefault();
+      state.cmdkSelectedIndex = (state.cmdkSelectedIndex + 1) % items.length;
+      renderCmdkList();
+    } else if (ev.key === "ArrowUp" && items.length > 0) {
+      ev.preventDefault();
+      state.cmdkSelectedIndex = (state.cmdkSelectedIndex - 1 + items.length) % items.length;
+      renderCmdkList();
+    } else if (ev.key === "Enter" && items[state.cmdkSelectedIndex]) {
+      ev.preventDefault();
+      items[state.cmdkSelectedIndex].click();
+    }
+  });
+
+  $("btn-confirm-cancel").addEventListener("click", closeConfirmModal);
+  $("confirm-modal").addEventListener("click", (ev) => {
+    if (ev.target === $("confirm-modal")) closeConfirmModal();
+  });
+  $("btn-confirm-proceed").addEventListener("click", async () => {
+    const fn = state.confirmHandler;
+    closeConfirmModal();
+    if (fn) await fn();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k" && state.me) {
+      ev.preventDefault();
+      if ($("cmdk-modal").hidden) openCmdk();
+      else closeCmdk();
+    } else if (ev.key === "Escape") {
+      if (!$("confirm-modal").hidden) closeConfirmModal();
+      else if (!$("cmdk-modal").hidden) closeCmdk();
+    }
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindEvents();
+  if (state.token) {
+    tryEnterConsole();
+  } else {
+    $("auth-gate").hidden = false;
+    $("console-shell").hidden = true;
+  }
+});
