@@ -57,6 +57,8 @@ Environment:
 | `QUANT_ADMIN_BIND` | `127.0.0.1` | Bind address (behind the Zero Trust edge) |
 | `QUANT_ADMIN_DB_PATH` | `.data/ops-gateway.db` | SQLite WAL path |
 | `QUANT_ADMIN_SESSION_SECRET` | unset | Required to mint `quant.admin` staff sessions |
+| `QUANTY_ADMIN_URL` | unset | Optional Quanty admin base URL for `GET /v1/ops/ai/users` proxy |
+| `QUANTY_ADMIN_TOKEN` | unset | Optional bearer token for the Quanty admin user proxy |
 
 ## Zero-Trust security model (ADR-020)
 
@@ -98,8 +100,8 @@ production; the gateway is never exposed on a consumer host.
 | `support_agent` | case read/assign, account read, plugin read |
 
 Unknown role or unknown action is denied by construction (`can()` only returns true
-for an explicitly granted pair). The full 5 × 20 role/action matrix is asserted in
-the test suite.
+for an explicitly granted pair). The full 5 × 22 role/action matrix is asserted in
+the test suite. `ai.read` / `ai.manage` are granted to `super_admin` only.
 
 ### Four-Eyes dual approval
 
@@ -159,6 +161,12 @@ Operators, approvals, plugins, and audit rows persist across process restarts.
 | POST | `/v1/ops/approvals/:id/reject` | `approval.approve` | Second-operator rejection |
 | GET | `/v1/ops/audit` | `audit.read` | Audit tail |
 | GET | `/v1/ops/audit/verify` | `audit.read` | Hash-chain verification |
+| GET | `/v1/ops/ai/tiers` | `ai.read` | Quanty AI tiers (Crust / Mantle / Core + admin-only model binding) |
+| PUT | `/v1/ops/ai/tiers/:id` | `ai.manage` | Update tier summary / enabled / model binding |
+| GET | `/v1/ops/ai/providers` | `ai.read` | Workers AI + Bifrost config (API key masked `••••` + last 4) |
+| PUT | `/v1/ops/ai/providers` | `ai.manage` | Update Bifrost base URL + API key (stored server-side) |
+| POST | `/v1/ops/ai/providers/bifrost/check` | `ai.manage` | Probe `{base_url}/health` (3s timeout); `configured:false` if unset |
+| GET | `/v1/ops/ai/users` | `ai.read` | Proxy `QUANTY_ADMIN_URL/admin/users?limit=50` when configured (honest `configured:false` otherwise) |
 
 ## Acceptance evidence
 

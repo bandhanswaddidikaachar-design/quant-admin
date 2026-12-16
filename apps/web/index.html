@@ -151,6 +151,14 @@
             <span class="nav-count tabular" id="nav-count-plugins">0</span>
           </button>
 
+          <button type="button" class="nav-item" data-nav="ai">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2l2.4 5.2L20 9l-4 4 1 6-5-2.8L7 19l1-6-4-4 6.2-1.8z" />
+            </svg>
+            <span>Quanty AI</span>
+            <span class="nav-count tabular" id="nav-count-ai">0</span>
+          </button>
+
           <button type="button" class="nav-item" data-nav="audit">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -231,7 +239,7 @@
                   <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                 </svg>
                 <span>RBAC Matrix</span>
-                <span class="badge badge-muted tabular" id="rbac-cap-count">0/20</span>
+                <span class="badge badge-muted tabular" id="rbac-cap-count">0/22</span>
               </button>
               <button type="button" id="btn-refresh-all" class="btn btn-secondary btn-sm" aria-label="Refresh console data">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -450,6 +458,70 @@
             </form>
 
             <div id="plugins-container" class="plugins-grid"></div>
+          </section>
+
+          <!-- Quanty AI Control Plane: Tiers -->
+          <section id="section-ai" class="panel" data-section="ai">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Quanty AI Control Plane — Model Tiers</h2>
+                <p class="panel-sub">
+                  Users only ever see <code class="mono">Crust</code>, <code class="mono">Mantle</code> and <code class="mono">Core</code>. Upstream model bindings are admin-only state and never exposed to consumer products.
+                </p>
+              </div>
+              <span class="badge badge-amber" id="ai-tiers-badge">0 Tiers</span>
+            </div>
+            <div id="ai-tiers-container" class="plugins-grid"></div>
+          </section>
+
+          <!-- Quanty AI Control Plane: Upstream Providers / Bifrost -->
+          <section id="section-ai-providers" class="panel" data-section="ai">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">AI Upstream Providers &amp; Bifrost Gateway</h2>
+                <p class="panel-sub">
+                  Built-in Cloudflare Workers AI plus optional Bifrost. Keys are stored server-side in SQLite and returned masked only (<code class="mono">last 4</code>).
+                </p>
+              </div>
+              <span class="badge badge-muted" id="ai-provider-count">0 Providers</span>
+            </div>
+
+            <div id="ai-providers-list" class="stack-list"></div>
+
+            <form id="form-ai-provider" class="stack-form ai-provider-form" autocomplete="off">
+              <div class="field-row">
+                <div class="field">
+                  <label for="ai-bifrost-base-url">Bifrost Base URL</label>
+                  <input id="ai-bifrost-base-url" name="base_url" type="url" placeholder="https://bifrost.internal.example" maxlength="512" />
+                  <div class="field-hint">Leave blank when Bifrost is not deployed. Health checks call <code class="mono">{base_url}/health</code> with a 3s timeout.</div>
+                </div>
+                <div class="field">
+                  <label for="ai-bifrost-api-key">Bifrost API Key (write-only)</label>
+                  <input id="ai-bifrost-api-key" name="api_key" type="password" placeholder="Leave blank to keep existing key" maxlength="1024" autocomplete="new-password" />
+                  <div class="field-hint" id="ai-bifrost-masked-hint">Stored key: not set</div>
+                </div>
+              </div>
+              <div class="inline-form-actions">
+                <button type="button" id="btn-ai-provider-check" class="btn btn-secondary btn-sm">Check Health</button>
+                <button type="submit" id="btn-ai-provider-save" class="btn btn-primary btn-sm">Save Bifrost Config</button>
+              </div>
+            </form>
+
+            <div id="ai-provider-status" class="result-box" hidden></div>
+          </section>
+
+          <!-- Quanty AI Control Plane: Users & API Keys Summary -->
+          <section id="section-ai-users" class="panel" data-section="ai">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Quanty Users &amp; API Keys Summary</h2>
+                <p class="panel-sub">
+                  Live read-only proxy to Quanty admin (<code class="mono">QUANTY_ADMIN_URL/admin/users?limit=50</code>) when configured. No synthetic users are shown.
+                </p>
+              </div>
+              <span class="badge badge-muted" id="ai-users-badge">Not Configured</span>
+            </div>
+            <div id="ai-users-container"></div>
           </section>
 
           <!-- Immutable Hash-Chained Audit Log -->

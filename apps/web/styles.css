@@ -1250,6 +1250,30 @@ textarea {
   flex-wrap: wrap;
 }
 
+/* ---- Quanty AI Control Plane ---- */
+.ai-tier-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ai-model-binding {
+  display: block;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: #fde68a;
+  overflow-wrap: anywhere;
+}
+
+.ai-provider-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 /* ---- Audit Integrity Bar ---- */
 .audit-integrity-bar {
   display: flex;

@@ -29,6 +29,8 @@ const ALL_ACTIONS = [
   "operator.invite",
   "operator.offboard",
   "metrics.read",
+  "ai.read",
+  "ai.manage",
 ];
 
 const EXECUTABLE_ACTIONS = [
@@ -67,6 +69,10 @@ const state = {
   operatorsDenied: false,
   plugins: [],
   pluginFilter: "all",
+  aiTiers: [],
+  aiProviders: [],
+  aiUsers: null,
+  aiDenied: false,
   auditEntries: [],
   auditDenied: false,
   auditVerify: null,
@@ -271,12 +277,26 @@ function startSessionTtlTicker() {
 async function refreshAll() {
   if (!state.me) return;
 
-  const [healthRes, meRes, approvalsRes, operatorsRes, pluginsRes, auditRes, verifyRes] = await Promise.all([
+  const [
+    healthRes,
+    meRes,
+    approvalsRes,
+    operatorsRes,
+    pluginsRes,
+    aiTiersRes,
+    aiProvidersRes,
+    aiUsersRes,
+    auditRes,
+    verifyRes,
+  ] = await Promise.all([
     apiFetch("/healthz", { skipAuthRedirect: true }),
     apiFetch("/v1/ops/me"),
     apiFetch("/v1/ops/approvals"),
     apiFetch("/v1/ops/operators"),
     apiFetch("/v1/ops/plugins"),
+    apiFetch("/v1/ops/ai/tiers"),
+    apiFetch("/v1/ops/ai/providers"),
+    apiFetch("/v1/ops/ai/users"),
     apiFetch(`/v1/ops/audit?limit=${state.auditLimit}`),
     apiFetch("/v1/ops/audit/verify"),
   ]);
@@ -299,6 +319,18 @@ async function refreshAll() {
 
   state.plugins = pluginsRes.ok ? pluginsRes.data.plugins || [] : [];
 
+  if (aiTiersRes.status === 403 || aiProvidersRes.status === 403 || aiUsersRes.status === 403) {
+    state.aiDenied = true;
+    state.aiTiers = [];
+    state.aiProviders = [];
+    state.aiUsers = null;
+  } else {
+    state.aiDenied = false;
+    if (aiTiersRes.ok) state.aiTiers = aiTiersRes.data.tiers || [];
+    if (aiProvidersRes.ok) state.aiProviders = aiProvidersRes.data.providers || [];
+    if (aiUsersRes.ok) state.aiUsers = aiUsersRes.data;
+  }
+
   if (auditRes.status === 403 || verifyRes.status === 403) {
     state.auditDenied = true;
     state.auditEntries = [];
@@ -318,6 +350,7 @@ function renderAll() {
   renderApprovals();
   renderOperators();
   renderPlugins();
+  renderAi();
   renderAudit();
   applySectionVisibility();
 }
@@ -746,6 +779,315 @@ function renderPlugins() {
   }
 }
 
+function renderAi() {
+  const tiersContainer = $("ai-tiers-container");
+  const providersList = $("ai-providers-list");
+  const usersContainer = $("ai-users-container");
+  const tiersBadge = $("ai-tiers-badge");
+  const providerCount = $("ai-provider-count");
+  const usersBadge = $("ai-users-badge");
+  const baseUrlInput = $("ai-bifrost-base-url");
+  const saveBtn = $("btn-ai-provider-save");
+  const checkBtn = $("btn-ai-provider-check");
+
+  clearNode(tiersContainer);
+  clearNode(providersList);
+  clearNode(usersContainer);
+
+  if (state.aiDenied) {
+    $("nav-count-ai").textContent = "--";
+    tiersBadge.textContent = "RBAC";
+    providerCount.textContent = "RBAC";
+    usersBadge.textContent = "RBAC";
+    baseUrlInput.disabled = true;
+    saveBtn.disabled = true;
+    checkBtn.disabled = true;
+    tiersContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "403 Forbidden — ai.read capability required" }),
+        el("span", {
+          text: `Role "${state.me?.operator?.role}" cannot manage the Quanty AI control plane. Only super_admin may view or change tiers and providers.`,
+        }),
+      ]),
+    );
+    providersList.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Provider configuration is admin-only" }),
+        el("span", { text: "Bifrost base URL and masked API key require the ai.manage capability." }),
+      ]),
+    );
+    usersContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "User summary is admin-only" }),
+        el("span", { text: "Quanty user and API key summaries require the ai.read capability." }),
+      ]),
+    );
+    return;
+  }
+
+  const canManage = hasCap("ai.manage");
+  baseUrlInput.disabled = !canManage;
+  saveBtn.disabled = !canManage;
+  checkBtn.disabled = !canManage;
+
+  $("nav-count-ai").textContent = String(state.aiTiers.length);
+  tiersBadge.textContent = `${state.aiTiers.length} Tiers`;
+  providerCount.textContent = `${state.aiProviders.length} Providers`;
+
+  // ---- Tier cards ----
+  if (state.aiTiers.length === 0) {
+    tiersContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No AI tiers available" }),
+        el("span", { text: "The gateway seeds Crust, Mantle and Core on startup." }),
+      ]),
+    );
+  } else {
+    for (const tier of state.aiTiers) {
+      const toggleBtn = el(
+        "button",
+        {
+          type: "button",
+          className: `btn btn-sm ${tier.enabled ? "btn-success-outline" : "btn-secondary"}`,
+          disabled: !canManage,
+          onClick: () => toggleAiTier(tier),
+        },
+        [
+          tier.enabled ? ICONS.check() : ICONS.x(),
+          el("span", { text: tier.enabled ? "Enabled — click to disable" : "Disabled — click to enable" }),
+        ],
+      );
+
+      tiersContainer.appendChild(
+        el("article", { className: "plugin-card ai-tier-card" }, [
+          el("div", { className: "plugin-head" }, [
+            el("div", {}, [
+              el("div", { className: "plugin-name", text: tier.name }),
+              el("div", { className: "muted mono", text: `${tier.id} · ${tier.capability}` }),
+            ]),
+            el("div", { className: "tier-row" }, [
+              tier.premium
+                ? el("span", { className: "badge badge-amber", text: "Premium" })
+                : el("span", { className: "badge badge-muted", text: "Standard" }),
+              el("span", {
+                className: `badge ${tier.enabled ? "badge-success" : "badge-muted"}`,
+                text: tier.enabled ? "Enabled" : "Disabled",
+              }),
+            ]),
+          ]),
+          el("p", { className: "ai-tier-summary", text: tier.summary }),
+          el("div", {}, [
+            el("div", { className: "plugin-sub-title", text: "Admin-only upstream model binding" }),
+            el("code", { className: "ai-model-binding mono", text: tier.model_binding }),
+          ]),
+          el("div", { className: "approval-actions" }, [toggleBtn]),
+        ]),
+      );
+    }
+  }
+
+  // ---- Providers ----
+  const bifrost = state.aiProviders.find((p) => p.id === "bifrost");
+  if (state.aiProviders.length === 0) {
+    providersList.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No AI providers reported" }),
+        el("span", { text: "Refresh to query GET /v1/ops/ai/providers." }),
+      ]),
+    );
+  } else {
+    for (const provider of state.aiProviders) {
+      if (provider.id === "builtin-workers-ai") {
+        providersList.appendChild(
+          el("div", { className: "vault-item" }, [
+            el("div", { className: "vault-item-top" }, [
+              el("strong", { className: "mono", text: provider.id }),
+              el("span", { className: "badge badge-success" }, [
+                ICONS.check(),
+                el("span", { text: provider.status || "active" }),
+              ]),
+            ]),
+            el("span", { className: "muted mono", text: `kind: ${provider.kind}` }),
+          ]),
+        );
+      } else {
+        const healthBadgeClass =
+          provider.health === "reachable"
+            ? "badge-success"
+            : provider.health === "unreachable"
+              ? "badge-danger"
+              : provider.health === "unchecked"
+                ? "badge-amber"
+                : "badge-muted";
+        providersList.appendChild(
+          el("div", { className: "vault-item" }, [
+            el("div", { className: "vault-item-top" }, [
+              el("strong", { className: "mono", text: provider.id }),
+              el("div", { className: "tier-row" }, [
+                el("span", {
+                  className: `badge ${provider.enabled ? "badge-success" : "badge-muted"}`,
+                  text: provider.enabled ? "enabled" : "disabled",
+                }),
+                el("span", { className: `badge ${healthBadgeClass}`, text: provider.health || "unknown" }),
+              ]),
+            ]),
+            el("span", { className: "muted mono", text: `kind: ${provider.kind}` }),
+            el("span", { className: "muted mono", text: `base_url: ${provider.base_url || "not set"}` }),
+            el("span", { className: "vault-ref mono", text: `api_key: ${provider.api_key || "not set"}` }),
+          ]),
+        );
+      }
+    }
+  }
+
+  if (bifrost) {
+    if (document.activeElement !== baseUrlInput) {
+      baseUrlInput.value = bifrost.base_url || "";
+    }
+    $("ai-bifrost-masked-hint").textContent = `Stored key: ${bifrost.api_key || "not set"}`;
+  } else {
+    $("ai-bifrost-masked-hint").textContent = "Stored key: not set";
+  }
+
+  // ---- Users & API keys summary ----
+  if (!state.aiUsers || !state.aiUsers.configured) {
+    usersBadge.className = "badge badge-muted";
+    usersBadge.textContent = "Not Configured";
+    usersContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Quanty admin user directory is not configured" }),
+        el("span", {
+          text: "Set QUANTY_ADMIN_URL and QUANTY_ADMIN_TOKEN on the ops gateway to proxy GET /admin/users?limit=50. No synthetic data is displayed.",
+        }),
+      ]),
+    );
+    return;
+  }
+
+  const users = state.aiUsers.users || [];
+  usersBadge.className = "badge badge-info";
+  usersBadge.textContent = `${users.length} Users`;
+
+  if (state.aiUsers.error) {
+    usersContainer.appendChild(
+      el("div", { className: "alert alert-danger" }, [
+        el("div", {
+          text: `Upstream request failed (${state.aiUsers.error}${state.aiUsers.status ? ` · HTTP ${state.aiUsers.status}` : ""}). No cached or synthetic users are shown.`,
+        }),
+      ]),
+    );
+  }
+
+  if (users.length === 0) {
+    usersContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No users returned by Quanty admin" }),
+        el("span", { text: "The upstream endpoint responded without any user records." }),
+      ]),
+    );
+    return;
+  }
+
+  const tbody = el("tbody");
+  for (const user of users) {
+    const apiKeys = Array.isArray(user.api_keys)
+      ? user.api_keys.length
+      : typeof user.api_key_count === "number"
+        ? user.api_key_count
+        : typeof user.api_keys === "number"
+          ? user.api_keys
+          : "--";
+    const plan = user.plan || user.tier || user.subscription_tier || user.account_type || "--";
+    const status = user.status || user.state || "--";
+    tbody.appendChild(
+      el("tr", {}, [
+        el("td", { dataset: { label: "User" }, className: "mono", text: String(user.id || user.name || "--") }),
+        el("td", { dataset: { label: "Email" }, className: "mono", text: String(user.email || "--") }),
+        el("td", { dataset: { label: "Plan / Tier" }, text: String(plan) }),
+        el("td", { dataset: { label: "Status" }, text: String(status) }),
+        el("td", { dataset: { label: "API Keys" }, className: "mono tabular", text: String(apiKeys) }),
+      ]),
+    );
+  }
+  usersContainer.appendChild(
+    el("div", { className: "table-wrap" }, [
+      el("table", { className: "ops-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "User" }),
+            el("th", { text: "Email" }),
+            el("th", { text: "Plan / Tier" }),
+            el("th", { text: "Status" }),
+            el("th", { text: "API Keys" }),
+          ]),
+        ]),
+        tbody,
+      ]),
+    ]),
+  );
+}
+
+async function toggleAiTier(tier) {
+  const res = await apiFetch(`/v1/ops/ai/tiers/${encodeURIComponent(tier.id)}`, {
+    method: "PUT",
+    body: { enabled: !tier.enabled },
+  });
+  if (!res.ok) {
+    showToast(`Tier update failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+    return;
+  }
+  showToast(`${res.data.tier.name} ${res.data.tier.enabled ? "enabled" : "disabled"}`, "success");
+  await refreshAll();
+}
+
+async function saveAiProviderConfig() {
+  const baseUrl = $("ai-bifrost-base-url").value.trim();
+  const apiKey = $("ai-bifrost-api-key").value.trim();
+  const body = { id: "bifrost", base_url: baseUrl };
+  if (apiKey) body.api_key = apiKey;
+
+  const res = await apiFetch("/v1/ops/ai/providers", { method: "PUT", body });
+  const box = $("ai-provider-status");
+  box.hidden = false;
+  if (!res.ok) {
+    box.className = "result-box alert alert-danger";
+    box.textContent = `Save failed (${res.status}): ${res.data?.error || "error"}`;
+    showToast(`Provider save failed (${res.status})`, "danger");
+    return;
+  }
+  $("ai-bifrost-api-key").value = "";
+  box.className = "result-box alert alert-success";
+  box.textContent = `Saved Bifrost config. Masked key: ${res.data.provider.api_key || "not set"} · health: ${res.data.provider.health}`;
+  showToast("Bifrost provider configuration saved", "success");
+  await refreshAll();
+}
+
+async function checkAiProviderHealth() {
+  const res = await apiFetch("/v1/ops/ai/providers/bifrost/check", { method: "POST" });
+  const box = $("ai-provider-status");
+  box.hidden = false;
+  if (!res.ok) {
+    box.className = "result-box alert alert-danger";
+    box.textContent = `Health check failed (${res.status}): ${res.data?.error || "error"}`;
+    showToast(`Bifrost check failed (${res.status})`, "danger");
+    return;
+  }
+  if (!res.data.configured) {
+    box.className = "result-box alert alert-info";
+    box.textContent = "Bifrost is not configured (base URL is empty). Save a base URL before checking health.";
+    showToast("Bifrost not configured", "info");
+  } else if (res.data.reachable) {
+    box.className = "result-box alert alert-success";
+    box.textContent = `Bifrost reachable at ${res.data.health} (HTTP ${res.data.status}).`;
+    showToast("Bifrost health check reachable", "success");
+  } else {
+    box.className = "result-box alert alert-danger";
+    box.textContent = `Bifrost unreachable${res.data.status ? ` (HTTP ${res.data.status})` : ""}. Health marked unreachable.`;
+    showToast("Bifrost unreachable", "danger");
+  }
+  await refreshAll();
+}
+
 function renderAudit() {
   const container = $("audit-container");
   clearNode(container);
@@ -918,6 +1260,7 @@ function getCommandItems() {
     { label: "View: Four-Eyes Dual Approval Queue", hint: "Approvals & Dispatch", run: () => setActiveNav("approvals") },
     { label: "View: Staff Operators & 0ms Kill-Switch", hint: "Offboard control", run: () => setActiveNav("operators") },
     { label: "View: Per-Product Admin Plugins", hint: "Vault refs & AI tiers", run: () => setActiveNav("plugins") },
+    { label: "View: Quanty AI Control Plane", hint: "Tiers, Bifrost & users", run: () => setActiveNav("ai") },
     { label: "View: Immutable Audit Log", hint: "SHA-256 chain", run: () => setActiveNav("audit") },
     { label: "Action: Verify Audit Hash Chain", hint: "GET /v1/ops/audit/verify", run: () => verifyAuditNow() },
     { label: "Action: Toggle RBAC Capability Matrix", hint: "5-role allowlist", run: () => toggleRbacDrawer() },
@@ -1211,6 +1554,13 @@ function bindEvents() {
     showToast(`Registered plugin ${res.data.plugin.name}`, "success");
     await refreshAll();
   });
+
+  // Quanty AI control plane: provider config & health check
+  $("form-ai-provider").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await saveAiProviderConfig();
+  });
+  $("btn-ai-provider-check").addEventListener("click", () => checkAiProviderHealth());
 
   // Audit controls
   $("audit-limit").addEventListener("change", async () => {

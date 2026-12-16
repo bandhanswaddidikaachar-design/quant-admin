@@ -11,6 +11,6 @@
   "main": "src/server.mjs",
   "scripts": {
     "start": "node src/index.mjs",
-    "test": "node --test tests/ops-gateway.test.mjs"
+    "test": "node --test tests/ops-gateway.test.mjs tests/ai-control.test.mjs"
   }
 }

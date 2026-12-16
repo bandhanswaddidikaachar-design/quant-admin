@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: "24"
       - name: Run ops-gateway tests
-        run: node --test services/ops-gateway/tests/ops-gateway.test.mjs
+        run: node --test services/ops-gateway/tests/ops-gateway.test.mjs services/ops-gateway/tests/ai-control.test.mjs
       - name: Verify REPO_MANIFEST.json schema
         run: |
           node -e '

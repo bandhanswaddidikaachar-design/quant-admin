@@ -35,6 +35,8 @@ export const ACTIONS = Object.freeze([
   "operator.invite",
   "operator.offboard",
   "metrics.read",
+  "ai.read",
+  "ai.manage",
 ]);
 
 const CAPABILITIES = {

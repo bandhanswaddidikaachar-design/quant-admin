@@ -65,6 +65,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
   hash        TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_tiers (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  summary       TEXT NOT NULL,
+  capability    TEXT NOT NULL,
+  model_binding TEXT NOT NULL,
+  enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+  premium       INTEGER NOT NULL DEFAULT 0 CHECK (premium IN (0,1)),
+  sort          INTEGER NOT NULL DEFAULT 0,
+  updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_providers (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'active',
+  base_url   TEXT NOT NULL DEFAULT '',
+  api_key    TEXT NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
+  health     TEXT NOT NULL DEFAULT 'not configured',
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS audit_log_ts_idx ON audit_log (ts);
 CREATE INDEX IF NOT EXISTS approvals_status_idx ON approvals (status, created_at);
 
