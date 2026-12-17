@@ -265,6 +265,33 @@ export function createOpsGateway(options = {}) {
     });
   }
 
+  function quantyAdminConfig() {
+    return {
+      baseUrl: String(quantyAdminUrl ?? process.env.QUANTY_ADMIN_URL ?? "").trim().replace(/\/+$/, ""),
+      token: String(quantyAdminToken ?? process.env.QUANTY_ADMIN_TOKEN ?? "").trim(),
+    };
+  }
+
+  function decodeKeyPathId(raw) {
+    try {
+      const value = decodeURIComponent(raw);
+      return /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function publicQuantyKey(row) {
+    return {
+      id: typeof row?.id === "string" ? row.id : "",
+      name: typeof row?.name === "string" ? row.name : "",
+      prefix: typeof row?.prefix === "string" ? row.prefix : "",
+      created_at: row?.created_at ?? null,
+      last_used_at: row?.last_used_at ?? null,
+      revoked: Boolean(row?.revoked),
+    };
+  }
+
   function executeAction({ operator, action, target, payload, ticketRef, reason, sessionId, ip }) {
     return audit.append({
       actorId: operator.id,
@@ -671,8 +698,7 @@ export function createOpsGateway(options = {}) {
           });
           return sendJson(res, 403, { error: "forbidden" });
         }
-        const baseUrl = String(quantyAdminUrl ?? process.env.QUANTY_ADMIN_URL ?? "").trim();
-        const token = String(quantyAdminToken ?? process.env.QUANTY_ADMIN_TOKEN ?? "").trim();
+        const { baseUrl, token } = quantyAdminConfig();
         if (!baseUrl || !token) {
           return sendJson(res, 200, { configured: false, users: [] });
         }
@@ -701,6 +727,181 @@ export function createOpsGateway(options = {}) {
           return sendJson(res, 200, { configured: true, users });
         } catch {
           return sendJson(res, 200, { configured: true, users: [], error: "upstream_unreachable" });
+        }
+      }
+
+      const aiUserKeysMatch = /^\/v1\/ops\/ai\/users\/([^/]+)\/keys$/.exec(pathname);
+      if ((method === "GET" || method === "POST") && aiUserKeysMatch) {
+        const userId = decodeKeyPathId(aiUserKeysMatch[1]);
+        if (!userId) return sendJson(res, 400, { error: "invalid_user_id" });
+
+        if (method === "GET") {
+          if (!can(operator.role, "ai.read")) {
+            denyAction(operator, "ai.read", userId, "denied", ip, session.sessionId, {
+              reason: "capability_denied",
+            });
+            return sendJson(res, 403, { error: "forbidden" });
+          }
+          const { baseUrl, token } = quantyAdminConfig();
+          if (!baseUrl || !token) {
+            return sendJson(res, 200, { configured: false, keys: [] });
+          }
+          try {
+            const response = await fetch(`${baseUrl}/admin/users/${encodeURIComponent(userId)}/keys`, {
+              method: "GET",
+              headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+              signal: AbortSignal.timeout(5000),
+            });
+            if (!response.ok) {
+              return sendJson(res, 200, {
+                configured: true,
+                keys: [],
+                error: "upstream_error",
+                status: response.status,
+              });
+            }
+            const data = await response.json();
+            const keys = Array.isArray(data?.keys) ? data.keys.map(publicQuantyKey) : [];
+            return sendJson(res, 200, { configured: true, keys });
+          } catch {
+            return sendJson(res, 200, { configured: true, keys: [], error: "upstream_unreachable" });
+          }
+        }
+
+        if (!can(operator.role, "ai.manage")) {
+          denyAction(operator, "ai.manage", userId, "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const body = await readJson(req);
+        let name;
+        if (body.name !== undefined && body.name !== null) {
+          if (typeof body.name !== "string" || body.name.trim().length > 64) {
+            return sendJson(res, 400, { error: "invalid_name" });
+          }
+          const cleaned = body.name.replace(/\s+/g, " ").trim();
+          if (cleaned.length > 0) name = cleaned;
+        }
+        const { baseUrl, token } = quantyAdminConfig();
+        if (!baseUrl || !token) {
+          return sendJson(res, 200, { configured: false, error: "not_configured" });
+        }
+        try {
+          const response = await fetch(`${baseUrl}/admin/users/${encodeURIComponent(userId)}/keys`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              accept: "application/json",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(name === undefined ? {} : { name }),
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) {
+            audit.append({
+              actorId: operator.id,
+              actorRole: operator.role,
+              action: "ai.key.create",
+              target: userId,
+              outcome: "failed",
+              sessionId: session.sessionId,
+              ip,
+              metadata: { userId, status: response.status },
+            });
+            return sendJson(res, 200, {
+              configured: true,
+              error: "upstream_error",
+              status: response.status,
+            });
+          }
+          const data = await response.json();
+          if (
+            !data ||
+            typeof data.id !== "string" ||
+            typeof data.prefix !== "string" ||
+            typeof data.key !== "string"
+          ) {
+            return sendJson(res, 200, { configured: true, error: "upstream_invalid_response" });
+          }
+          const key = {
+            id: data.id,
+            name: typeof data.name === "string" ? data.name : name ?? "admin-issued",
+            prefix: data.prefix,
+            key: data.key,
+          };
+          audit.append({
+            actorId: operator.id,
+            actorRole: operator.role,
+            action: "ai.key.create",
+            target: `${userId}:${key.id}`,
+            outcome: "success",
+            sessionId: session.sessionId,
+            ip,
+            metadata: { userId, keyId: key.id, name: key.name, prefix: key.prefix },
+          });
+          return sendJson(res, 200, { configured: true, key });
+        } catch {
+          return sendJson(res, 200, { configured: true, error: "upstream_unreachable" });
+        }
+      }
+
+      const aiUserKeyMatch = /^\/v1\/ops\/ai\/users\/([^/]+)\/keys\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && aiUserKeyMatch) {
+        const userId = decodeKeyPathId(aiUserKeyMatch[1]);
+        const keyId = decodeKeyPathId(aiUserKeyMatch[2]);
+        if (!userId) return sendJson(res, 400, { error: "invalid_user_id" });
+        if (!keyId) return sendJson(res, 400, { error: "invalid_key_id" });
+        if (!can(operator.role, "ai.manage")) {
+          denyAction(operator, "ai.manage", `${userId}:${keyId}`, "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const { baseUrl, token } = quantyAdminConfig();
+        if (!baseUrl || !token) {
+          return sendJson(res, 200, { configured: false, ok: false, error: "not_configured" });
+        }
+        try {
+          const response = await fetch(
+            `${baseUrl}/admin/users/${encodeURIComponent(userId)}/keys/${encodeURIComponent(keyId)}`,
+            {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+          if (!response.ok) {
+            audit.append({
+              actorId: operator.id,
+              actorRole: operator.role,
+              action: "ai.key.revoke",
+              target: `${userId}:${keyId}`,
+              outcome: "failed",
+              sessionId: session.sessionId,
+              ip,
+              metadata: { userId, keyId, status: response.status },
+            });
+            return sendJson(res, 200, {
+              configured: true,
+              ok: false,
+              error: "upstream_error",
+              status: response.status,
+            });
+          }
+          audit.append({
+            actorId: operator.id,
+            actorRole: operator.role,
+            action: "ai.key.revoke",
+            target: `${userId}:${keyId}`,
+            outcome: "success",
+            sessionId: session.sessionId,
+            ip,
+            metadata: { userId, keyId },
+          });
+          return sendJson(res, 200, { ok: true });
+        } catch {
+          return sendJson(res, 200, { configured: true, ok: false, error: "upstream_unreachable" });
         }
       }
 

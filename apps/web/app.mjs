@@ -72,6 +72,7 @@ const state = {
   aiTiers: [],
   aiProviders: [],
   aiUsers: null,
+  aiKeyPanel: null,
   aiDenied: false,
   auditEntries: [],
   auditDenied: false,
@@ -990,6 +991,7 @@ function renderAi() {
 
   const tbody = el("tbody");
   for (const user of users) {
+    const uid = String(user.id || user.name || "");
     const apiKeys = Array.isArray(user.api_keys)
       ? user.api_keys.length
       : typeof user.api_key_count === "number"
@@ -999,6 +1001,7 @@ function renderAi() {
           : "--";
     const plan = user.plan || user.tier || user.subscription_tier || user.account_type || "--";
     const status = user.status || user.state || "--";
+    const panelOpen = Boolean(uid) && state.aiKeyPanel?.userId === uid;
     tbody.appendChild(
       el("tr", {}, [
         el("td", { dataset: { label: "User" }, className: "mono", text: String(user.id || user.name || "--") }),
@@ -1006,8 +1009,28 @@ function renderAi() {
         el("td", { dataset: { label: "Plan / Tier" }, text: String(plan) }),
         el("td", { dataset: { label: "Status" }, text: String(status) }),
         el("td", { dataset: { label: "API Keys" }, className: "mono tabular", text: String(apiKeys) }),
+        el("td", { dataset: { label: "Actions" } }, [
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              disabled: !uid,
+              "aria-expanded": panelOpen ? "true" : "false",
+              onClick: () => toggleAiKeys(uid),
+            },
+            [el("span", { text: panelOpen ? "Hide API keys" : "API keys" })],
+          ),
+        ]),
       ]),
     );
+    if (panelOpen) {
+      tbody.appendChild(
+        el("tr", { className: "ai-keys-detail-row" }, [
+          el("td", { colspan: "6" }, [buildAiKeysPanel(uid, canManage)]),
+        ]),
+      );
+    }
   }
   usersContainer.appendChild(
     el("div", { className: "table-wrap" }, [
@@ -1019,12 +1042,238 @@ function renderAi() {
             el("th", { text: "Plan / Tier" }),
             el("th", { text: "Status" }),
             el("th", { text: "API Keys" }),
+            el("th", { text: "Actions" }),
           ]),
         ]),
         tbody,
       ]),
     ]),
   );
+}
+
+async function toggleAiKeys(userId) {
+  if (state.aiKeyPanel?.userId === userId) {
+    state.aiKeyPanel = null;
+    renderAi();
+    return;
+  }
+  await loadAiKeys(userId);
+}
+
+async function loadAiKeys(userId, { keepRaw = false } = {}) {
+  const prev = state.aiKeyPanel?.userId === userId ? state.aiKeyPanel : null;
+  state.aiKeyPanel = {
+    userId,
+    loading: true,
+    configured: prev ? prev.configured : null,
+    keys: prev ? prev.keys : [],
+    error: null,
+    status: null,
+    rawKey: keepRaw && prev ? prev.rawKey : null,
+    rawKeyName: keepRaw && prev ? prev.rawKeyName : null,
+  };
+  renderAi();
+  const res = await apiFetch(`/v1/ops/ai/users/${encodeURIComponent(userId)}/keys`);
+  const data = res.data || {};
+  const current = state.aiKeyPanel?.userId === userId ? state.aiKeyPanel : null;
+  state.aiKeyPanel = {
+    userId,
+    loading: false,
+    configured: data.configured !== false,
+    keys: Array.isArray(data.keys) ? data.keys : [],
+    error: data.error || (!res.ok ? `HTTP ${res.status}` : null),
+    status: typeof data.status === "number" ? data.status : null,
+    rawKey: keepRaw ? current?.rawKey || null : null,
+    rawKeyName: keepRaw ? current?.rawKeyName || null : null,
+  };
+  renderAi();
+}
+
+async function createAiKey(userId) {
+  const input = window.prompt("Name for the new Quanty API key (1-64 characters)", "admin-issued");
+  if (input === null) return;
+  const name = input.replace(/\s+/g, " ").trim();
+  if (!name || name.length > 64) {
+    showToast("Key name must be 1-64 characters", "danger");
+    return;
+  }
+  const res = await apiFetch(`/v1/ops/ai/users/${encodeURIComponent(userId)}/keys`, {
+    method: "POST",
+    body: { name },
+  });
+  const data = res.data || {};
+  if (!res.ok || data.configured === false || !data.key || typeof data.key.key !== "string") {
+    const reason = data.error || (res.ok ? "upstream_error" : `HTTP ${res.status}`);
+    showToast(`Key creation failed: ${reason}`, "danger");
+    if (state.aiKeyPanel?.userId === userId) await loadAiKeys(userId, { keepRaw: true });
+    return;
+  }
+  const prev = state.aiKeyPanel?.userId === userId ? state.aiKeyPanel : null;
+  state.aiKeyPanel = {
+    userId,
+    loading: false,
+    configured: true,
+    keys: prev ? prev.keys : [],
+    error: null,
+    status: null,
+    rawKey: data.key.key,
+    rawKeyName: data.key.name,
+  };
+  showToast(`API key "${data.key.name}" created - copy it now`, "success");
+  await loadAiKeys(userId, { keepRaw: true });
+  await refreshAll();
+}
+
+function revokeAiKey(userId, key) {
+  openConfirmModal({
+    badge: "API KEY",
+    badgeClass: "badge-danger",
+    title: "Revoke API key",
+    desc: `Revoke "${key.name || "API key"}" (${key.prefix}...) for user ${userId}?`,
+    details: "Any client using this key will lose access immediately. This cannot be undone.",
+    confirmLabel: "Revoke Key",
+    confirmClass: "btn-danger",
+    onConfirm: async () => {
+      const res = await apiFetch(
+        `/v1/ops/ai/users/${encodeURIComponent(userId)}/keys/${encodeURIComponent(key.id)}`,
+        { method: "DELETE" },
+      );
+      if (!res.ok || !res.data?.ok) {
+        showToast(`Revoke failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+        return;
+      }
+      showToast(`Revoked key ${key.prefix}`, "success");
+      await loadAiKeys(userId);
+      await refreshAll();
+    },
+  });
+}
+
+async function copyAiKeyRaw(rawKey) {
+  try {
+    await navigator.clipboard.writeText(rawKey);
+    showToast("API key copied to clipboard", "success");
+  } catch {
+    showToast("Copy failed - select the key text manually", "danger");
+  }
+}
+
+function buildAiKeysPanel(userId, canManage) {
+  const panel = state.aiKeyPanel;
+  const children = [
+    el("div", { className: "ai-keys-head" }, [
+      el("div", {}, [
+        el("strong", { text: `API keys - ${userId}` }),
+        el("div", { className: "muted", text: "Issue or revoke Quanty qk_live API keys. Raw keys are shown once at creation." }),
+      ]),
+      el("div", { className: "tier-row" }, [
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            disabled: !canManage || panel?.loading,
+            onClick: () => createAiKey(userId),
+          },
+          [el("span", { text: "Create key" })],
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            onClick: () => toggleAiKeys(userId),
+          },
+          [el("span", { text: "Close" })],
+        ),
+      ]),
+    ]),
+  ];
+
+  if (panel?.rawKey) {
+    children.push(
+      el("div", { className: "ai-key-once", role: "status" }, [
+        el("strong", { text: "Copy it now - it is not shown again." }),
+        el("code", { className: "code-block", text: panel.rawKey }),
+        el("div", { className: "inline-form-actions" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => copyAiKeyRaw(panel.rawKey),
+            },
+            [el("span", { text: "Copy key" })],
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  if (panel?.error) {
+    children.push(
+      el("div", { className: "alert alert-danger" }, [
+        el("div", {
+          text: `Key request failed (${panel.error}${panel.status ? ` - HTTP ${panel.status}` : ""}).`,
+        }),
+      ]),
+    );
+  }
+
+  if (panel?.loading && (!panel.keys || panel.keys.length === 0)) {
+    children.push(el("div", { className: "empty-state" }, [el("span", { text: "Loading API keys..." })]));
+  } else if (panel && panel.configured === false) {
+    children.push(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Quanty admin key proxy is not configured" }),
+        el("span", { text: "Set QUANTY_ADMIN_URL and QUANTY_ADMIN_TOKEN on the ops gateway." }),
+      ]),
+    );
+  } else if (panel && Array.isArray(panel.keys) && panel.keys.length === 0) {
+    children.push(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No API keys for this user" }),
+        el("span", { text: "Use Create key to issue a qk_live key." }),
+      ]),
+    );
+  } else if (panel && Array.isArray(panel.keys)) {
+    const list = el("div", { className: "ai-key-list" });
+    for (const key of panel.keys) {
+      list.appendChild(
+        el("div", { className: "ai-key-row" }, [
+          el("div", { className: "ai-key-main" }, [
+            el("strong", { text: key.name || "(unnamed key)" }),
+            el("code", { className: "mono", text: `${key.prefix}...` }),
+            el("span", {
+              className: "muted mono",
+              text: `created ${formatUtc(key.created_at)} - last used ${key.last_used_at ? formatUtc(key.last_used_at) : "never"}`,
+            }),
+          ]),
+          el("div", { className: "tier-row" }, [
+            el("span", {
+              className: `badge ${key.revoked ? "badge-danger" : "badge-success"}`,
+              text: key.revoked ? "Revoked" : "Active",
+            }),
+            key.revoked
+              ? null
+              : el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-danger-outline btn-sm",
+                    disabled: !canManage,
+                    onClick: () => revokeAiKey(userId, key),
+                  },
+                  [el("span", { text: "Revoke" })],
+                ),
+          ]),
+        ]),
+      );
+    }
+    children.push(list);
+  }
+
+  return el("div", { className: "ai-keys-panel" }, children);
 }
 
 async function toggleAiTier(tier) {
