@@ -184,6 +184,8 @@ export function createOpsGateway(options = {}) {
     sessionIdleMs = SESSION_IDLE_MS,
     quantyAdminUrl,
     quantyAdminToken,
+    quantyAgentUrl,
+    quantyAgentToken,
     now = () => Date.now(),
   } = options;
 
@@ -270,6 +272,34 @@ export function createOpsGateway(options = {}) {
       baseUrl: String(quantyAdminUrl ?? process.env.QUANTY_ADMIN_URL ?? "").trim().replace(/\/+$/, ""),
       token: String(quantyAdminToken ?? process.env.QUANTY_ADMIN_TOKEN ?? "").trim(),
     };
+  }
+
+  function quantyAgentConfig() {
+    return {
+      baseUrl: String(quantyAgentUrl ?? process.env.QUANTY_AGENT_URL ?? "").trim().replace(/\/+$/, ""),
+      token: String(quantyAgentToken ?? process.env.QUANTY_AGENT_TOKEN ?? "").trim(),
+    };
+  }
+
+  const QUANTY_AGENT_STATUS_FIELDS = [
+    "version",
+    "gateway_running",
+    "gateway_state",
+    "active_sessions",
+    "auth_required",
+    "auth_providers",
+    "overall",
+  ];
+
+  function pickQuantyAgentStatus(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+    const status = {};
+    for (const field of QUANTY_AGENT_STATUS_FIELDS) {
+      if (Object.hasOwn(payload, field) && payload[field] !== undefined) {
+        status[field] = payload[field];
+      }
+    }
+    return status;
   }
 
   function decodeKeyPathId(raw) {
@@ -902,6 +932,67 @@ export function createOpsGateway(options = {}) {
           return sendJson(res, 200, { ok: true });
         } catch {
           return sendJson(res, 200, { configured: true, ok: false, error: "upstream_unreachable" });
+        }
+      }
+
+      if (method === "GET" && pathname === "/v1/ops/quanty/agent/status") {
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", "quanty-agent", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const { baseUrl, token } = quantyAgentConfig();
+        if (!baseUrl) {
+          return sendJson(res, 200, { configured: false, reachable: false, status: null });
+        }
+        try {
+          const headers = { accept: "application/json" };
+          if (token) headers.authorization = `Bearer ${token}`;
+          const response = await fetch(`${baseUrl}/api/status`, {
+            method: "GET",
+            headers,
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) {
+            return sendJson(res, 200, {
+              configured: true,
+              reachable: false,
+              status: null,
+              error: "upstream_error",
+              http: response.status,
+            });
+          }
+          let data;
+          try {
+            data = await response.json();
+          } catch {
+            return sendJson(res, 200, {
+              configured: true,
+              reachable: false,
+              status: null,
+              error: "upstream_error",
+              http: response.status,
+            });
+          }
+          const status = pickQuantyAgentStatus(data);
+          if (!status) {
+            return sendJson(res, 200, {
+              configured: true,
+              reachable: false,
+              status: null,
+              error: "upstream_error",
+              http: response.status,
+            });
+          }
+          return sendJson(res, 200, { configured: true, reachable: true, status });
+        } catch {
+          return sendJson(res, 200, {
+            configured: true,
+            reachable: false,
+            status: null,
+            error: "upstream_unreachable",
+          });
         }
       }
 

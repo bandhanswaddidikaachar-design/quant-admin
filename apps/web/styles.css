@@ -1268,6 +1268,22 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.ai-agent-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ai-agent-card {
+  gap: 14px;
+}
+
+.ai-agent-actions {
+  align-items: center;
+}
+
+a.btn {
+  text-decoration: none;
+}
+
 .ai-provider-form {
   margin-top: 14px;
   padding-top: 14px;
@@ -1545,6 +1561,7 @@ textarea {
 
   .field-row,
   .approval-meta-grid,
+  .ai-agent-fields,
   .inline-panel-form,
   .plugins-grid {
     grid-template-columns: minmax(0, 1fr);

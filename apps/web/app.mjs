@@ -72,6 +72,7 @@ const state = {
   aiTiers: [],
   aiProviders: [],
   aiUsers: null,
+  aiAgent: null,
   aiKeyPanel: null,
   aiDenied: false,
   auditEntries: [],
@@ -287,6 +288,7 @@ async function refreshAll() {
     aiTiersRes,
     aiProvidersRes,
     aiUsersRes,
+    aiAgentRes,
     auditRes,
     verifyRes,
   ] = await Promise.all([
@@ -298,6 +300,7 @@ async function refreshAll() {
     apiFetch("/v1/ops/ai/tiers"),
     apiFetch("/v1/ops/ai/providers"),
     apiFetch("/v1/ops/ai/users"),
+    apiFetch("/v1/ops/quanty/agent/status"),
     apiFetch(`/v1/ops/audit?limit=${state.auditLimit}`),
     apiFetch("/v1/ops/audit/verify"),
   ]);
@@ -320,16 +323,18 @@ async function refreshAll() {
 
   state.plugins = pluginsRes.ok ? pluginsRes.data.plugins || [] : [];
 
-  if (aiTiersRes.status === 403 || aiProvidersRes.status === 403 || aiUsersRes.status === 403) {
+  if (aiTiersRes.status === 403 || aiProvidersRes.status === 403 || aiUsersRes.status === 403 || aiAgentRes.status === 403) {
     state.aiDenied = true;
     state.aiTiers = [];
     state.aiProviders = [];
     state.aiUsers = null;
+    state.aiAgent = null;
   } else {
     state.aiDenied = false;
     if (aiTiersRes.ok) state.aiTiers = aiTiersRes.data.tiers || [];
     if (aiProvidersRes.ok) state.aiProviders = aiProvidersRes.data.providers || [];
     if (aiUsersRes.ok) state.aiUsers = aiUsersRes.data;
+    state.aiAgent = aiAgentRes.ok ? aiAgentRes.data : null;
   }
 
   if (auditRes.status === 403 || verifyRes.status === 403) {
@@ -790,16 +795,21 @@ function renderAi() {
   const baseUrlInput = $("ai-bifrost-base-url");
   const saveBtn = $("btn-ai-provider-save");
   const checkBtn = $("btn-ai-provider-check");
+  const agentContainer = $("ai-agent-container");
+  const agentBadge = $("ai-agent-badge");
 
   clearNode(tiersContainer);
   clearNode(providersList);
   clearNode(usersContainer);
+  clearNode(agentContainer);
 
   if (state.aiDenied) {
     $("nav-count-ai").textContent = "--";
     tiersBadge.textContent = "RBAC";
     providerCount.textContent = "RBAC";
     usersBadge.textContent = "RBAC";
+    agentBadge.className = "badge badge-muted";
+    agentBadge.textContent = "RBAC";
     baseUrlInput.disabled = true;
     saveBtn.disabled = true;
     checkBtn.disabled = true;
@@ -821,6 +831,12 @@ function renderAi() {
       el("div", { className: "empty-state" }, [
         el("strong", { text: "User summary is admin-only" }),
         el("span", { text: "Quanty user and API key summaries require the ai.read capability." }),
+      ]),
+    );
+    agentContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Quanty Agent status is admin-only" }),
+        el("span", { text: "Quanty Agent status requires the ai.read capability." }),
       ]),
     );
     return;
@@ -950,6 +966,9 @@ function renderAi() {
     $("ai-bifrost-masked-hint").textContent = "Stored key: not set";
   }
 
+  // ---- Quanty Agent status card ----
+  renderQuantyAgentCard(agentContainer, agentBadge);
+
   // ---- Users & API keys summary ----
   if (!state.aiUsers || !state.aiUsers.configured) {
     usersBadge.className = "badge badge-muted";
@@ -1049,6 +1068,117 @@ function renderAi() {
       ]),
     ]),
   );
+}
+
+function renderQuantyAgentCard(container, badge) {
+  const agent = state.aiAgent;
+  const configured = Boolean(agent?.configured);
+  const reachable = Boolean(agent?.reachable);
+  const status = agent?.status || {};
+
+  if (!configured) {
+    badge.className = "badge badge-muted";
+    badge.textContent = "Not configured";
+  } else if (reachable) {
+    badge.className = "badge badge-success";
+    badge.textContent = "Reachable";
+  } else {
+    badge.className = "badge badge-danger";
+    badge.textContent = "Unreachable";
+  }
+
+  const display = (value) => {
+    if (value === undefined || value === null || value === "") return "--";
+    if (typeof value === "boolean") return value ? "yes" : "no";
+    if (Array.isArray(value)) return value.length === 0 ? "none" : value.map(String).join(", ");
+    return String(value);
+  };
+
+  const children = [
+    el("div", { className: "approval-meta-grid ai-agent-fields" }, [
+      el("div", { className: "meta-kv" }, [
+        el("span", { className: "meta-k", text: "Version" }),
+        el("span", { className: "meta-v mono", text: display(status.version) }),
+      ]),
+      el("div", { className: "meta-kv" }, [
+        el("span", { className: "meta-k", text: "Gateway State" }),
+        el("span", { className: "meta-v mono", text: display(status.gateway_state ?? status.gateway_running) }),
+      ]),
+      el("div", { className: "meta-kv" }, [
+        el("span", { className: "meta-k", text: "Active Sessions" }),
+        el("span", { className: "meta-v mono tabular", text: display(status.active_sessions) }),
+      ]),
+      el("div", { className: "meta-kv" }, [
+        el("span", { className: "meta-k", text: "Auth Required" }),
+        el("span", { className: "meta-v mono", text: display(status.auth_required) }),
+      ]),
+      el("div", { className: "meta-kv" }, [
+        el("span", { className: "meta-k", text: "Auth Providers" }),
+        el("span", { className: "meta-v mono", text: display(status.auth_providers) }),
+      ]),
+    ]),
+  ];
+
+  if (agent?.error) {
+    children.push(
+      el("div", { className: "alert alert-danger" }, [
+        el("div", {
+          text: `Quanty Agent status failed (${agent.error}${agent.http ? ` · HTTP ${agent.http}` : ""}).`,
+        }),
+      ]),
+    );
+  }
+
+  if (agent && !agent.configured) {
+    children.push(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Quanty Agent URL is not configured" }),
+        el("span", { text: "Set QUANTY_AGENT_URL on the ops gateway to proxy GET /api/status." }),
+      ]),
+    );
+  }
+
+  children.push(
+    el("div", { className: "approval-actions ai-agent-actions" }, [
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          onClick: () => refreshAiAgent(),
+        },
+        [el("span", { text: "Refresh" })],
+      ),
+      el("a", {
+        className: "btn btn-primary btn-sm",
+        href: "https://quanty-agent.quantrinity.in/",
+        target: "_blank",
+        rel: "noopener",
+        text: "Open Quanty Agent",
+      }),
+    ]),
+  );
+
+  container.appendChild(el("article", { className: "plugin-card ai-agent-card" }, children));
+}
+
+async function refreshAiAgent() {
+  const res = await apiFetch("/v1/ops/quanty/agent/status");
+  if (res.status === 403) {
+    state.aiDenied = true;
+    state.aiAgent = null;
+  } else {
+    state.aiAgent = res.ok ? res.data : null;
+  }
+  renderAi();
+  if (res.ok) {
+    const data = res.data || {};
+    if (!data.configured) showToast("Quanty Agent is not configured", "info");
+    else if (data.reachable) showToast("Quanty Agent is reachable", "success");
+    else showToast(`Quanty Agent unreachable (${data.error || "error"})`, "danger");
+  } else {
+    showToast(`Quanty Agent status failed (${res.status})`, "danger");
+  }
 }
 
 async function toggleAiKeys(userId) {
