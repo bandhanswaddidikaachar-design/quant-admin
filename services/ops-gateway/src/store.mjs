@@ -78,14 +78,20 @@ CREATE TABLE IF NOT EXISTS ai_tiers (
 );
 
 CREATE TABLE IF NOT EXISTS ai_providers (
-  id         TEXT PRIMARY KEY,
-  kind       TEXT NOT NULL,
-  status     TEXT NOT NULL DEFAULT 'active',
-  base_url   TEXT NOT NULL DEFAULT '',
-  api_key    TEXT NOT NULL DEFAULT '',
-  enabled    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
-  health     TEXT NOT NULL DEFAULT 'not configured',
-  updated_at TEXT NOT NULL
+  id                  TEXT PRIMARY KEY,
+  kind                TEXT NOT NULL,
+  status              TEXT NOT NULL DEFAULT 'active',
+  base_url            TEXT NOT NULL DEFAULT '',
+  api_key             TEXT NOT NULL DEFAULT '',
+  enabled             INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
+  health              TEXT NOT NULL DEFAULT 'not configured',
+  updated_at          TEXT NOT NULL,
+  name                TEXT NOT NULL DEFAULT '',
+  models              TEXT NOT NULL DEFAULT '[]',
+  upstream_provider   TEXT NOT NULL DEFAULT '',
+  upstream_base_url   TEXT NOT NULL DEFAULT '',
+  upstream_chat_path  TEXT NOT NULL DEFAULT '',
+  api_key_last4       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS audit_log_ts_idx ON audit_log (ts);
@@ -104,6 +110,24 @@ BEGIN
 END;
 `;
 
+const AI_PROVIDER_MIGRATIONS = [
+  ["name", "TEXT NOT NULL DEFAULT ''"],
+  ["models", "TEXT NOT NULL DEFAULT '[]'"],
+  ["upstream_provider", "TEXT NOT NULL DEFAULT ''"],
+  ["upstream_base_url", "TEXT NOT NULL DEFAULT ''"],
+  ["upstream_chat_path", "TEXT NOT NULL DEFAULT ''"],
+  ["api_key_last4", "TEXT NOT NULL DEFAULT ''"],
+];
+
+function migrateAiProviders(db) {
+  const columns = new Set(db.prepare("PRAGMA table_info(ai_providers)").all().map((row) => row.name));
+  for (const [name, definition] of AI_PROVIDER_MIGRATIONS) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE ai_providers ADD COLUMN ${name} ${definition}`);
+    }
+  }
+}
+
 export function openStore(dbPath) {
   if (dbPath !== ":memory:" && isAbsolute(dbPath)) {
     mkdirSync(dirname(dbPath), { recursive: true });
@@ -114,6 +138,7 @@ export function openStore(dbPath) {
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+  migrateAiProviders(db);
   return db;
 }
 

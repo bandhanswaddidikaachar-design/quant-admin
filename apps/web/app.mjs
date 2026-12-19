@@ -31,6 +31,7 @@ const ALL_ACTIONS = [
   "metrics.read",
   "ai.read",
   "ai.manage",
+  "ai.write",
 ];
 
 const EXECUTABLE_ACTIONS = [
@@ -75,6 +76,14 @@ const state = {
   aiAgent: null,
   aiKeyPanel: null,
   aiDenied: false,
+  bifrostOverview: null,
+  bifrostHealth: null,
+  bifrostHealthLoading: false,
+  bifrostModels: null,
+  bifrostModelsLoading: false,
+  bifrostLiveLoaded: false,
+  bifrostTest: {},
+  bifrostProviderEditingId: null,
   auditEntries: [],
   auditDenied: false,
   auditVerify: null,
@@ -243,6 +252,10 @@ function hasCap(action) {
   return Boolean(state.me?.capabilities?.includes(action));
 }
 
+function canWriteAi() {
+  return hasCap("ai.manage") || hasCap("ai.write");
+}
+
 // ---- Auth Flow ----
 async function tryEnterConsole() {
   const res = await apiFetch("/v1/ops/me", { skipAuthRedirect: true });
@@ -260,6 +273,7 @@ async function tryEnterConsole() {
   populateActionSelect();
   startSessionTtlTicker();
   await refreshAll();
+  if (hasCap("ai.read") && !state.aiDenied) refreshBifrostLive();
   return true;
 }
 
@@ -289,6 +303,7 @@ async function refreshAll() {
     aiProvidersRes,
     aiUsersRes,
     aiAgentRes,
+    bifrostRes,
     auditRes,
     verifyRes,
   ] = await Promise.all([
@@ -301,6 +316,7 @@ async function refreshAll() {
     apiFetch("/v1/ops/ai/providers"),
     apiFetch("/v1/ops/ai/users"),
     apiFetch("/v1/ops/quanty/agent/status"),
+    apiFetch("/v1/ops/ai/bifrost/overview"),
     apiFetch(`/v1/ops/audit?limit=${state.auditLimit}`),
     apiFetch("/v1/ops/audit/verify"),
   ]);
@@ -323,18 +339,26 @@ async function refreshAll() {
 
   state.plugins = pluginsRes.ok ? pluginsRes.data.plugins || [] : [];
 
-  if (aiTiersRes.status === 403 || aiProvidersRes.status === 403 || aiUsersRes.status === 403 || aiAgentRes.status === 403) {
+  if (
+    aiTiersRes.status === 403 ||
+    aiProvidersRes.status === 403 ||
+    aiUsersRes.status === 403 ||
+    aiAgentRes.status === 403 ||
+    bifrostRes.status === 403
+  ) {
     state.aiDenied = true;
     state.aiTiers = [];
     state.aiProviders = [];
     state.aiUsers = null;
     state.aiAgent = null;
+    state.bifrostOverview = null;
   } else {
     state.aiDenied = false;
     if (aiTiersRes.ok) state.aiTiers = aiTiersRes.data.tiers || [];
     if (aiProvidersRes.ok) state.aiProviders = aiProvidersRes.data.providers || [];
     if (aiUsersRes.ok) state.aiUsers = aiUsersRes.data;
     state.aiAgent = aiAgentRes.ok ? aiAgentRes.data : null;
+    if (bifrostRes.ok) state.bifrostOverview = bifrostRes.data;
   }
 
   if (auditRes.status === 403 || verifyRes.status === 403) {
@@ -357,6 +381,7 @@ function renderAll() {
   renderOperators();
   renderPlugins();
   renderAi();
+  renderBifrost();
   renderAudit();
   applySectionVisibility();
 }
@@ -1162,6 +1187,862 @@ function renderQuantyAgentCard(container, badge) {
   container.appendChild(el("article", { className: "plugin-card ai-agent-card" }, children));
 }
 
+function setFormControlsDisabled(formId, disabled) {
+  const form = document.getElementById(formId);
+  if (!form) return;
+  for (const control of form.querySelectorAll("input, select, textarea, button")) control.disabled = disabled;
+}
+
+function bifrostKv(label, value, mono = true) {
+  return el("div", { className: "bifrost-kv" }, [
+    el("span", { className: "meta-k", text: label }),
+    el("span", { className: `meta-v ${mono ? "mono" : ""}`, text: String(value ?? "--") }),
+  ]);
+}
+
+function bifrostDefaultTiers() {
+  if (state.aiTiers.length > 0) return state.aiTiers;
+  return [
+    { id: "crust", name: "Crust", model_binding: "quant-crust", enabled: true, premium: false },
+    { id: "mantle", name: "Mantle", model_binding: "quant-mantle", enabled: true, premium: false },
+    { id: "core", name: "Core", model_binding: "quant-core", enabled: true, premium: true },
+  ];
+}
+
+function showBifrostResult(id, kind, text) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  box.hidden = false;
+  box.className = `result-box alert alert-${kind}`;
+  box.textContent = text;
+}
+
+function healthBadgeClass(health) {
+  if (health === "reachable" || health === "active") return "badge-success";
+  if (health === "unreachable") return "badge-danger";
+  if (health === "unchecked") return "badge-amber";
+  return "badge-muted";
+}
+
+function renderBifrost() {
+  const overviewCard = $("bifrost-overview-card");
+  if (!overviewCard) return;
+  const keyStatus = $("bifrost-key-status");
+  const testGrid = $("bifrost-test-grid");
+  const providersList = $("bifrost-providers-list");
+  const tiersList = $("bifrost-tiers-list");
+  const modelsContainer = $("bifrost-models-container");
+  const keyStatusesEl = $("bifrost-key-statuses");
+  const overviewBadge = $("bifrost-overview-badge");
+  const keyBadge = $("bifrost-key-badge");
+  const testBadge = $("bifrost-test-badge");
+  const providerCount = $("bifrost-provider-count");
+  const modelsBadge = $("bifrost-models-badge");
+  const tiersBadge = $("bifrost-tiers-badge");
+  const navCount = $("nav-count-bifrost");
+  const healthBox = $("bifrost-health-result");
+
+  for (const node of [overviewCard, keyStatus, testGrid, providersList, tiersList, modelsContainer, keyStatusesEl]) {
+    clearNode(node);
+  }
+
+  const canRead = hasCap("ai.read");
+  const canManage = canWriteAi();
+  setFormControlsDisabled("form-bifrost-key", !canManage);
+  setFormControlsDisabled("form-bifrost-provider", !canManage);
+  $("btn-bifrost-health").disabled = !canRead;
+  $("btn-bifrost-overview-refresh").disabled = !canRead;
+  $("btn-bifrost-test-all").disabled = !canManage;
+  $("btn-bifrost-models-refresh").disabled = !canRead;
+
+  if (state.aiDenied || !canRead) {
+    navCount.textContent = "--";
+    overviewBadge.className = "badge badge-muted";
+    overviewBadge.textContent = "RBAC";
+    keyBadge.className = "badge badge-muted";
+    keyBadge.textContent = "RBAC";
+    testBadge.className = "badge badge-muted";
+    testBadge.textContent = "RBAC";
+    providerCount.textContent = "RBAC";
+    modelsBadge.className = "badge badge-muted";
+    modelsBadge.textContent = "RBAC";
+    tiersBadge.textContent = "RBAC";
+    if (healthBox) healthBox.hidden = true;
+    const denied = (title, body) =>
+      el("div", { className: "empty-state" }, [el("strong", { text: title }), el("span", { text: body })]);
+    overviewCard.appendChild(
+      denied("403 Forbidden — ai.read capability required", `Role "${state.me?.operator?.role}" cannot view the Bifrost AI gateway.`),
+    );
+    keyStatus.appendChild(denied("Virtual key management is admin-only", "Requires ai.read / ai.manage."));
+    testGrid.appendChild(denied("Test console is admin-only", "Requires ai.manage to send test calls."));
+    providersList.appendChild(denied("AI API providers are admin-only", "Requires ai.read / ai.manage."));
+    modelsContainer.appendChild(denied("Model catalog is admin-only", "Requires ai.read."));
+    tiersList.appendChild(denied("Tier mapping is admin-only", "Requires ai.read."));
+    return;
+  }
+
+  const overview = state.bifrostOverview || {};
+  const bifrostProvider = state.aiProviders.find((p) => p.id === "bifrost") || {};
+  navCount.textContent = String(state.aiProviders.length);
+
+  // ---- Overview card ----
+  const storedHealth = overview.health || bifrostProvider.health || "not configured";
+  overviewBadge.className = `badge ${healthBadgeClass(storedHealth)}`;
+  overviewBadge.textContent = storedHealth;
+  overviewCard.appendChild(bifrostKv("Bifrost Base URL", overview.base_url || "not configured"));
+  overviewCard.appendChild(bifrostKv("Virtual Key", overview.virtual_key_configured ? overview.virtual_key : "not set"));
+  overviewCard.appendChild(
+    bifrostKv(
+      "Virtual Key Status",
+      overview.virtual_key_configured ? `configured · last4 ${overview.virtual_key_last4}` : "not configured",
+    ),
+  );
+  overviewCard.appendChild(bifrostKv("Gateway Enabled", overview.enabled ? "yes" : "no"));
+  overviewCard.appendChild(bifrostKv("Provider Status", overview.active ? "active" : "standby"));
+  overviewCard.appendChild(bifrostKv("Health (stored)", storedHealth));
+  overviewCard.appendChild(bifrostKv("Upstream Provider", overview.upstream_provider || "not set"));
+  overviewCard.appendChild(bifrostKv("Upstream Base URL", overview.upstream_base_url || "not set"));
+  overviewCard.appendChild(bifrostKv("Chat Completions Path", overview.upstream_chat_path || "not set"));
+  overviewCard.appendChild(
+    bifrostKv(
+      "Tier Bindings",
+      (overview.tiers || state.aiTiers)
+        .map((tier) => `${tier.id} → ${tier.model_binding}`)
+        .join(" · ") || "--",
+    ),
+  );
+
+  if (healthBox) {
+    if (state.bifrostHealthLoading) {
+      healthBox.hidden = false;
+      healthBox.className = "result-box alert alert-info";
+      healthBox.textContent = "Checking Bifrost /health ...";
+    } else if (state.bifrostHealth) {
+      const h = state.bifrostHealth;
+      if (h.health === undefined && h.status === undefined && h.configured === undefined) {
+        healthBox.hidden = false;
+        healthBox.className = "result-box alert alert-danger";
+        healthBox.textContent = `Health check failed: ${h.error || "error"}`;
+      } else if (!h.configured) {
+        healthBox.hidden = false;
+        healthBox.className = "result-box alert alert-info";
+        healthBox.textContent = "Bifrost base URL is not configured. Set it in the provider editor below.";
+      } else if (h.reachable) {
+        const detail = h.detail?.status ? ` · body status: ${h.detail.status}` : "";
+        healthBox.hidden = false;
+        healthBox.className = "result-box alert alert-success";
+        healthBox.textContent = `Live health: reachable · HTTP ${h.status} · ${h.latency_ms} ms${detail}`;
+      } else {
+        healthBox.hidden = false;
+        healthBox.className = "result-box alert alert-danger";
+        healthBox.textContent = `Live health: unreachable${h.status ? ` · HTTP ${h.status}` : ""} · ${h.latency_ms} ms${h.error ? ` · ${h.error}` : ""}`;
+      }
+    } else {
+      healthBox.hidden = true;
+    }
+  }
+
+  // ---- Virtual key status card ----
+  keyBadge.className = `badge ${overview.virtual_key_configured ? "badge-success" : "badge-muted"}`;
+  keyBadge.textContent = overview.virtual_key_configured ? `Configured · ${overview.virtual_key}` : "Not set";
+  keyStatus.appendChild(bifrostKv("Stored Key (masked)", overview.virtual_key_configured ? overview.virtual_key : "not set"));
+  keyStatus.appendChild(bifrostKv("Last 4", overview.virtual_key_last4 || "--"));
+  keyStatus.appendChild(bifrostKv("Status", overview.virtual_key_configured ? "configured" : "not configured"));
+  keyStatus.appendChild(bifrostKv("At-rest Storage", "AES-256-GCM encrypted · write-only"));
+  $("bifrost-key-input").placeholder = overview.virtual_key_configured
+    ? `Rotate key (current: ${overview.virtual_key})`
+    : "Paste Bifrost virtual key";
+
+  // ---- Test console ----
+  const tiers = bifrostDefaultTiers();
+  let testedCount = 0;
+  let okCount = 0;
+  let runningCount = 0;
+  for (const tier of tiers) {
+    const entry = state.bifrostTest[tier.id] || {};
+    const result = entry.result || null;
+    if (result) {
+      testedCount += 1;
+      if (result.ok) okCount += 1;
+    }
+    if (entry.loading) runningCount += 1;
+    const resultChildren = [];
+    if (entry.loading) {
+      const loadingNode = el("div", { className: "bifrost-test-result" }, [
+        el("span", { text: `Sending "Reply: ok" to ${tier.model_binding} ...` }),
+      ]);
+      resultChildren.push(loadingNode);
+    } else if (entry.error) {
+      const errorNode = el("div", { className: "bifrost-test-result is-fail" }, [
+        el("span", { className: "mono", text: `Request failed: ${entry.error.error || "error"}` }),
+      ]);
+      resultChildren.push(errorNode);
+    } else if (result) {
+      const cls = result.ok ? "is-ok" : result.rate_limited ? "is-warn" : "is-fail";
+      const lines = [
+        el("span", {
+          className: "mono tabular",
+          text: `HTTP ${result.status ?? "error"} · ${result.latency_ms} ms · ${result.model || tier.model_binding}`,
+        }),
+      ];
+      if (result.ok) {
+        lines.push(el("span", { className: "mono", text: `reply: ${result.reply || "(empty)"}` }));
+        if (result.resolved_model) {
+          lines.push(el("span", { className: "mono muted", text: `resolved: ${result.resolved_model}` }));
+        }
+      } else {
+        lines.push(
+          el("span", {
+            className: "mono",
+            text: `${result.rate_limited ? "RATE LIMITED (429)" : result.error_code || "error"}: ${result.error || "failed"}`,
+          }),
+        );
+        if (result.retry_after) lines.push(el("span", { className: "mono muted", text: `retry-after: ${result.retry_after}` }));
+      }
+      resultChildren.push(el("div", { className: `bifrost-test-result ${cls}` }, lines));
+    } else {
+      resultChildren.push(
+        el("div", { className: "bifrost-test-result" }, [
+          el("span", { className: "muted", text: "Not tested yet. Click Test to send a tiny completion." }),
+        ]),
+      );
+    }
+
+    testGrid.appendChild(
+      el("article", { className: "bifrost-test-card" }, [
+        el("div", { className: "plugin-head" }, [
+          el("div", {}, [
+            el("div", { className: "plugin-name", text: tier.name }),
+            el("div", { className: "muted mono", text: `${tier.id} → ${tier.model_binding}` }),
+          ]),
+          tier.premium ? el("span", { className: "badge badge-amber", text: "Premium" }) : null,
+        ]),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            disabled: !canManage || Boolean(entry.loading),
+            onClick: () => testBifrostTier(tier.id),
+          },
+          [el("span", { text: entry.loading ? "Testing..." : `Test ${tier.name}` })],
+        ),
+        ...resultChildren,
+      ]),
+    );
+  }
+  testBadge.className = `badge ${runningCount > 0 ? "badge-amber" : testedCount > 0 ? (okCount === testedCount ? "badge-success" : "badge-danger") : "badge-muted"}`;
+  testBadge.textContent =
+    runningCount > 0
+      ? `Running ${runningCount}...`
+      : testedCount > 0
+        ? `${okCount}/${testedCount} ok`
+        : "Idle";
+
+  // ---- Providers / AI APIs ----
+  providerCount.textContent = `${state.aiProviders.length} Providers`;
+  if (state.aiProviders.length === 0) {
+    providersList.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "No AI providers configured" }),
+        el("span", { text: "Use Add AI API below to register a Bifrost, openai-compatible or custom provider." }),
+      ]),
+    );
+  } else {
+    for (const provider of state.aiProviders) {
+      if (provider.id === "builtin-workers-ai") {
+        providersList.appendChild(
+          el("div", { className: "vault-item" }, [
+            el("div", { className: "vault-item-top" }, [
+              el("strong", { className: "mono", text: provider.id }),
+              el("span", { className: "badge badge-success" }, [ICONS.check(), el("span", { text: provider.status || "active" })]),
+            ]),
+            el("span", { className: "muted mono", text: `kind: ${provider.kind} · built-in provider (read-only)` }),
+          ]),
+        );
+        continue;
+      }
+      const isBifrost = provider.id === "bifrost";
+      const keyHint = isBifrost ? "Stored key" : "Stored key";
+      const card = el("article", { className: "bifrost-provider-card" }, [
+        el("div", { className: "plugin-head" }, [
+          el("div", {}, [
+            el("div", { className: "plugin-name", text: provider.name || provider.id }),
+            el("div", { className: "muted mono", text: `${provider.id} · kind: ${provider.kind}` }),
+          ]),
+          el("div", { className: "tier-row" }, [
+            el("span", {
+              className: `badge ${provider.active ? "badge-success" : "badge-muted"}`,
+              text: provider.active ? "active" : "standby",
+            }),
+            el("span", {
+              className: `badge ${provider.enabled ? "badge-success" : "badge-muted"}`,
+              text: provider.enabled ? "enabled" : "disabled",
+            }),
+            el("span", { className: `badge ${healthBadgeClass(provider.health)}`, text: provider.health || "unknown" }),
+          ]),
+        ]),
+        el("div", { className: "bifrost-overview-grid" }, [
+          bifrostKv("Base URL", provider.base_url || "not set"),
+          bifrostKv(`${keyHint} (masked)`, provider.api_key || "not set"),
+          bifrostKv("Models", provider.models?.length ? provider.models.join(", ") : "not listed"),
+          bifrostKv("Upstream Provider", provider.upstream_provider || "—"),
+          bifrostKv("Upstream Base URL", provider.upstream_base_url || "—"),
+          bifrostKv("Chat Completions Path", provider.upstream_chat_path || "—"),
+          bifrostKv("Updated", provider.updated_at ? formatUtc(provider.updated_at) : "--"),
+        ]),
+        el("div", { className: "inline-form-actions" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              disabled: !canRead,
+              onClick: () => fetchBifrostProviderModels(provider.id),
+            },
+            [el("span", { text: "Fetch Models" })],
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              disabled: !canManage,
+              onClick: () => editBifrostProvider(provider.id),
+            },
+            [el("span", { text: "Edit" })],
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-success-outline btn-sm",
+              disabled: !canManage || provider.active,
+              onClick: () => activateBifrostProvider(provider.id),
+            },
+            [el("span", { text: provider.active ? "Active" : "Set Active" })],
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-danger-outline btn-sm",
+              disabled: !canManage,
+              onClick: () => deleteBifrostProvider(provider),
+            },
+            [el("span", { text: "Delete" })],
+          ),
+        ]),
+      ]);
+      providersList.appendChild(card);
+    }
+  }
+
+  // Provider form state hints (do not clobber values while typing)
+  const editingId = state.bifrostProviderEditingId;
+  const editingProvider = editingId ? state.aiProviders.find((p) => p.id === editingId) : null;
+  $("bifrost-provider-form-title").textContent = editingId ? `Edit AI API — ${editingId}` : "Add AI API";
+  $("btn-bifrost-provider-save").textContent = editingId ? "Save Changes" : "Add AI API";
+  $("btn-bifrost-provider-cancel").hidden = !editingId;
+  $("bifrost-provider-key-hint").textContent = editingProvider
+    ? `Stored key: ${editingProvider.api_key || "not set"} (leave blank to keep)`
+    : "Stored key: not set";
+  $("bifrost-provider-id").disabled = Boolean(editingId) || !canManage;
+
+  // ---- Tiers ----
+  tiersBadge.textContent = `${tiers.length} Tiers`;
+  for (const tier of tiers) {
+    const modelInput = el("input", {
+      id: `bifrost-tier-model-${tier.id}`,
+      type: "text",
+      value: tier.model_binding || "",
+      maxlength: "256",
+      placeholder: `quant-${tier.id}`,
+    });
+    modelInput.disabled = !canManage;
+    const enabledInput = el("input", { id: `bifrost-tier-enabled-${tier.id}`, type: "checkbox" });
+    enabledInput.checked = Boolean(tier.enabled);
+    enabledInput.disabled = !canManage;
+    const saveBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-primary btn-sm",
+        disabled: !canManage,
+        onClick: () => saveBifrostTier(tier.id),
+      },
+      [el("span", { text: "Save" })],
+    );
+    tiersList.appendChild(
+      el("article", { className: "bifrost-tier-card" }, [
+        el("div", { className: "plugin-head" }, [
+          el("div", {}, [
+            el("div", { className: "plugin-name", text: tier.name }),
+            el("div", { className: "muted mono", text: `${tier.id} · ${tier.capability || "tier"}` }),
+          ]),
+          el("div", { className: "tier-row" }, [
+            tier.premium
+              ? el("span", { className: "badge badge-amber", text: "Premium" })
+              : el("span", { className: "badge badge-muted", text: "Standard" }),
+            el("span", {
+              className: `badge ${tier.enabled ? "badge-success" : "badge-muted"}`,
+              text: tier.enabled ? "Enabled" : "Disabled",
+            }),
+          ]),
+        ]),
+        el("p", { className: "ai-tier-summary", text: tier.summary || "" }),
+        el("div", { className: "bifrost-tier-row" }, [
+          el("div", { className: "field" }, [
+            el("label", { for: `bifrost-tier-model-${tier.id}`, text: "Model / Alias Binding" }),
+            modelInput,
+          ]),
+          el("label", { className: "checkbox-inline" }, [enabledInput, el("span", { text: "Enabled" })]),
+          saveBtn,
+        ]),
+      ]),
+    );
+  }
+
+  // ---- Models catalog ----
+  const modelsState = state.bifrostModels;
+  if (state.bifrostModelsLoading) {
+    modelsBadge.className = "badge badge-amber";
+    modelsBadge.textContent = "Loading...";
+  } else if (modelsState) {
+    modelsBadge.className = `badge ${modelsState.ok ? "badge-success" : "badge-danger"}`;
+    modelsBadge.textContent = modelsState.ok ? `${modelsState.models?.length || 0} Models` : "Error";
+  } else {
+    modelsBadge.className = "badge badge-muted";
+    modelsBadge.textContent = "Not loaded";
+  }
+
+  if (modelsState?.key_statuses?.length) {
+    for (const ks of modelsState.key_statuses) {
+      const ok = ks.status === "success" || ks.status === "ok" || ks.status === "healthy";
+      keyStatusesEl.appendChild(
+        el("span", { className: `badge ${ok ? "badge-success" : "badge-danger"}` }, [
+          el("span", { text: `key_status: ${ks.status || "unknown"}` }),
+          ks.provider ? el("span", { className: "mono", text: `(${ks.provider})` }) : null,
+        ]),
+      );
+    }
+  }
+
+  if (state.bifrostModelsLoading && !modelsState) {
+    modelsContainer.appendChild(el("div", { className: "empty-state" }, [el("span", { text: "Loading model catalog..." })]));
+  } else if (!modelsState) {
+    modelsContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Model catalog not loaded yet" }),
+        el("span", { text: "Click Refresh Catalog to query GET /v1/models with the stored virtual key." }),
+      ]),
+    );
+  } else if (!modelsState.configured) {
+    modelsContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Bifrost base URL is not configured" }),
+        el("span", { text: "Set a base URL (for example http://127.0.0.1:8080) before loading models." }),
+      ]),
+    );
+  } else if (!modelsState.ok) {
+    modelsContainer.appendChild(
+      el("div", { className: "alert alert-danger" }, [
+        el("div", {
+          text: `Model catalog request failed: ${modelsState.error || "error"}${modelsState.status ? ` · HTTP ${modelsState.status}` : ""}${modelsState.status === 401 ? " — check the virtual key in Key Management." : ""}`,
+        }),
+      ]),
+    );
+  } else if ((modelsState.models || []).length === 0) {
+    modelsContainer.appendChild(
+      el("div", { className: "empty-state" }, [
+        el("strong", { text: "Upstream returned no models" }),
+        el("span", { text: "The /v1/models response contained an empty model list." }),
+      ]),
+    );
+  } else {
+    const tbody = el("tbody");
+    for (const model of modelsState.models) {
+      tbody.appendChild(
+        el("tr", {}, [
+          el("td", { dataset: { label: "Model ID" }, className: "mono", text: model.id }),
+          el("td", { dataset: { label: "Owned By" }, className: "mono", text: model.owned_by || "--" }),
+          el("td", { dataset: { label: "Provider" }, className: "mono", text: model.provider || "--" }),
+          el("td", {
+            dataset: { label: "Created" },
+            className: "mono tabular",
+            text: model.created ? new Date(model.created * 1000).toISOString().slice(0, 10) : "--",
+          }),
+        ]),
+      );
+    }
+    modelsContainer.appendChild(
+      el("div", { className: "table-wrap" }, [
+        el("table", { className: "ops-table" }, [
+          el("thead", {}, [
+            el("tr", {}, [
+              el("th", { text: "Model ID" }),
+              el("th", { text: "Owned By" }),
+              el("th", { text: "Provider" }),
+              el("th", { text: "Created" }),
+            ]),
+          ]),
+          tbody,
+        ]),
+      ]),
+    );
+  }
+}
+
+async function refreshBifrostOverview(notify = false) {
+  const res = await apiFetch("/v1/ops/ai/bifrost/overview");
+  if (res.status === 403) {
+    state.aiDenied = true;
+    state.bifrostOverview = null;
+  } else if (res.ok) {
+    state.bifrostOverview = res.data;
+  }
+  renderBifrost();
+  if (notify) {
+    if (res.ok) showToast("Bifrost overview refreshed", "success");
+    else showToast(`Overview refresh failed (${res.status})`, "danger");
+  }
+  return res;
+}
+
+async function loadBifrostHealth({ notify = true } = {}) {
+  state.bifrostHealthLoading = true;
+  renderBifrost();
+  const res = await apiFetch("/v1/ops/ai/bifrost/health");
+  state.bifrostHealthLoading = false;
+  if (res.status === 403) {
+    state.aiDenied = true;
+    state.bifrostHealth = null;
+  } else if (res.ok) {
+    state.bifrostHealth = { ...res.data, fetchedAt: new Date().toISOString() };
+  } else {
+    state.bifrostHealth = { error: res.data?.error || `HTTP ${res.status}` };
+  }
+  renderBifrost();
+  if (notify) {
+    if (!res.ok) {
+      showToast(`Bifrost health failed (${res.status})`, "danger");
+    } else if (!res.data.configured) {
+      showToast("Bifrost base URL is not configured", "info");
+    } else if (res.data.reachable) {
+      showToast(`Bifrost reachable · HTTP ${res.data.status} · ${res.data.latency_ms} ms`, "success");
+    } else {
+      showToast(`Bifrost unreachable${res.data.status ? ` (HTTP ${res.data.status})` : ""}: ${res.data.error || "error"}`, "danger");
+    }
+  }
+  return res;
+}
+
+async function loadBifrostModels({ notify = true } = {}) {
+  state.bifrostModelsLoading = true;
+  renderBifrost();
+  const res = await apiFetch("/v1/ops/ai/bifrost/models");
+  state.bifrostModelsLoading = false;
+  if (res.status === 403) {
+    state.aiDenied = true;
+    state.bifrostModels = null;
+  } else if (res.ok) {
+    state.bifrostModels = { ...res.data, fetchedAt: new Date().toISOString() };
+  } else {
+    state.bifrostModels = {
+      ok: false,
+      configured: true,
+      status: res.status,
+      latency_ms: 0,
+      models: [],
+      key_statuses: null,
+      error: res.data?.error || `HTTP ${res.status}`,
+    };
+  }
+  renderBifrost();
+  if (notify) {
+    if (!res.ok) showToast(`Model catalog failed (${res.status})`, "danger");
+    else if (!res.data.configured) showToast("Bifrost base URL is not configured", "info");
+    else if (res.data.ok) showToast(`Loaded ${res.data.models.length} models (${res.data.latency_ms} ms)`, "success");
+    else showToast(`Model catalog failed: ${res.data.error}${res.data.status ? ` (HTTP ${res.data.status})` : ""}`, "danger");
+  }
+  return res;
+}
+
+async function refreshBifrostLive() {
+  if (!hasCap("ai.read")) return;
+  state.bifrostLiveLoaded = true;
+  await Promise.all([loadBifrostHealth({ notify: false }), loadBifrostModels({ notify: false })]);
+}
+
+async function runBifrostTest(tierId) {
+  const prev = state.bifrostTest[tierId] || {};
+  state.bifrostTest = { ...state.bifrostTest, [tierId]: { ...prev, loading: true } };
+  renderBifrost();
+  const res = await apiFetch("/v1/ops/ai/bifrost/test-call", { method: "POST", body: { tier: tierId } });
+  let entry;
+  if (res.status === 403) {
+    state.aiDenied = true;
+    entry = { loading: false, result: null, error: { error: res.data?.error || "forbidden" } };
+  } else if (res.ok) {
+    entry = { loading: false, result: res.data, error: null };
+  } else {
+    entry = { loading: false, result: null, error: { error: res.data?.error || `HTTP ${res.status}` } };
+  }
+  state.bifrostTest = { ...state.bifrostTest, [tierId]: entry };
+  renderBifrost();
+  return entry;
+}
+
+async function testBifrostTier(tierId) {
+  const entry = await runBifrostTest(tierId);
+  if (entry.result) {
+    const r = entry.result;
+    if (r.ok) showToast(`${tierId}: HTTP ${r.status} · ${r.latency_ms} ms · reply "${r.reply || ""}"`, "success");
+    else showToast(`${tierId}: ${r.rate_limited ? "429 rate limited" : `HTTP ${r.status ?? "error"}`} — ${r.error || "failed"}`, "danger");
+  } else {
+    showToast(`${tierId}: ${entry.error?.error || "request failed"}`, "danger");
+  }
+}
+
+async function testAllBifrostTiers() {
+  const tiers = bifrostDefaultTiers();
+  for (const tier of tiers) await runBifrostTest(tier.id);
+  const results = tiers.map((tier) => state.bifrostTest[tier.id]?.result).filter(Boolean);
+  const ok = results.filter((r) => r.ok).length;
+  showToast(`Bifrost test calls: ${ok}/${tiers.length} ok`, ok === tiers.length ? "success" : "info");
+}
+
+async function saveBifrostVirtualKey() {
+  const input = $("bifrost-key-input");
+  const value = input.value.trim();
+  const box = $("bifrost-key-result");
+  box.hidden = false;
+  if (!value) {
+    box.className = "result-box alert alert-danger";
+    box.textContent = "Enter a virtual key to save or rotate.";
+    return;
+  }
+  if (!canWriteAi()) {
+    box.className = "result-box alert alert-danger";
+    box.textContent = "403 Forbidden — ai.manage capability required.";
+    return;
+  }
+  const res = await apiFetch("/v1/ops/ai/bifrost/virtual-key", { method: "POST", body: { api_key: value } });
+  input.value = "";
+  if (res.status === 403) {
+    state.aiDenied = true;
+    renderBifrost();
+    return;
+  }
+  if (!res.ok) {
+    box.className = "result-box alert alert-danger";
+    box.textContent = `Key update failed (${res.status}): ${res.data?.error || "error"}`;
+    showToast(`Virtual key update failed (${res.status})`, "danger");
+    return;
+  }
+  box.className = "result-box alert alert-success";
+  box.textContent = `Virtual key saved. Masked: ${res.data.virtual_key} (last4 ${res.data.virtual_key_last4}). Raw key is never returned or audited.`;
+  showToast("Bifrost virtual key saved", "success");
+  await refreshAll();
+  await loadBifrostModels({ notify: false });
+}
+
+function resetBifrostProviderForm() {
+  state.bifrostProviderEditingId = null;
+  const form = $("form-bifrost-provider");
+  if (form) form.reset();
+  $("bifrost-provider-id").disabled = false;
+  $("bifrost-provider-enabled").checked = true;
+  $("bifrost-provider-active").checked = false;
+  $("btn-bifrost-provider-cancel").hidden = true;
+  $("btn-bifrost-provider-save").textContent = "Add AI API";
+  $("bifrost-provider-form-title").textContent = "Add AI API";
+  $("bifrost-provider-key-hint").textContent = "Stored key: not set";
+}
+
+function editBifrostProvider(providerId) {
+  const provider = state.aiProviders.find((p) => p.id === providerId);
+  if (!provider) return;
+  state.bifrostProviderEditingId = providerId;
+  $("bifrost-provider-name").value = provider.name || "";
+  $("bifrost-provider-id").value = provider.id;
+  $("bifrost-provider-id").disabled = true;
+  $("bifrost-provider-kind").value = ["bifrost", "openai-compatible", "custom"].includes(provider.kind)
+    ? provider.kind
+    : "custom";
+  $("bifrost-provider-base-url").value = provider.base_url || "";
+  $("bifrost-provider-api-key").value = "";
+  $("bifrost-provider-models").value = (provider.models || []).join(", ");
+  $("bifrost-provider-upstream-name").value = provider.upstream_provider || "";
+  $("bifrost-provider-upstream-url").value = provider.upstream_base_url || "";
+  $("bifrost-provider-upstream-path").value = provider.upstream_chat_path || "";
+  $("bifrost-provider-enabled").checked = Boolean(provider.enabled);
+  $("bifrost-provider-active").checked = Boolean(provider.active);
+  renderBifrost();
+  showBifrostResult(
+    "bifrost-provider-result",
+    "info",
+    `Editing ${provider.id}. Leave API key blank to keep the stored key (${provider.api_key || "not set"}).`,
+  );
+}
+
+async function saveBifrostProvider() {
+  if (!canWriteAi()) {
+    showBifrostResult("bifrost-provider-result", "danger", "403 Forbidden — ai.manage capability required.");
+    return;
+  }
+  const editingId = state.bifrostProviderEditingId;
+  const apiKey = $("bifrost-provider-api-key").value.trim();
+  const body = {
+    name: $("bifrost-provider-name").value.trim(),
+    kind: $("bifrost-provider-kind").value,
+    base_url: $("bifrost-provider-base-url").value.trim(),
+    models: $("bifrost-provider-models").value.trim(),
+    enabled: $("bifrost-provider-enabled").checked,
+    active: $("bifrost-provider-active").checked,
+    upstream_provider: $("bifrost-provider-upstream-name").value.trim(),
+    upstream_base_url: $("bifrost-provider-upstream-url").value.trim(),
+    upstream_chat_path: $("bifrost-provider-upstream-path").value.trim(),
+  };
+  if (apiKey) body.api_key = apiKey;
+  if (!editingId) {
+    const idValue = $("bifrost-provider-id").value.trim();
+    if (idValue) body.id = idValue;
+  }
+  const res = editingId
+    ? await apiFetch(`/v1/ops/ai/providers/${encodeURIComponent(editingId)}`, { method: "PUT", body })
+    : await apiFetch("/v1/ops/ai/providers", { method: "POST", body });
+  if (res.status === 403) {
+    state.aiDenied = true;
+    renderBifrost();
+    return;
+  }
+  if (!res.ok) {
+    showBifrostResult(
+      "bifrost-provider-result",
+      "danger",
+      `${editingId ? "Update" : "Create"} failed (${res.status}): ${res.data?.error || "error"}`,
+    );
+    showToast(`Provider save failed (${res.status})`, "danger");
+    return;
+  }
+  const provider = res.data.provider;
+  showBifrostResult(
+    "bifrost-provider-result",
+    "success",
+    `${editingId ? "Updated" : "Created"} ${provider.id} · key: ${provider.api_key || "not set"} · models: ${(provider.models || []).length}`,
+  );
+  showToast(`${editingId ? "Updated" : "Created"} AI provider ${provider.id}`, "success");
+  resetBifrostProviderForm();
+  await refreshAll();
+}
+
+async function activateBifrostProvider(providerId) {
+  if (!canWriteAi()) return;
+  const res = await apiFetch(`/v1/ops/ai/providers/${encodeURIComponent(providerId)}/activate`, { method: "POST" });
+  if (!res.ok) {
+    showBifrostResult("bifrost-provider-result", "danger", `Activate failed (${res.status}): ${res.data?.error || "error"}`);
+    showToast(`Activate failed (${res.status})`, "danger");
+    return;
+  }
+  showBifrostResult("bifrost-provider-result", "success", `Active AI provider set to ${providerId}.`);
+  showToast(`Active AI provider: ${providerId}`, "success");
+  await refreshAll();
+}
+
+function deleteBifrostProvider(provider) {
+  if (!canWriteAi()) return;
+  openConfirmModal({
+    badge: "DELETE AI API",
+    badgeClass: "badge-danger",
+    title: `Delete provider ${provider.id}?`,
+    desc: `Removes "${provider.name || provider.id}" and its stored encrypted API key from the ops-gateway database. This cannot be undone.`,
+    details: [
+      `Provider ID: ${provider.id}`,
+      `Kind:        ${provider.kind}`,
+      `Base URL:    ${provider.base_url || "not set"}`,
+      `Masked Key:  ${provider.api_key || "not set"}`,
+    ].join("\n"),
+    confirmLabel: "Delete Provider",
+    confirmClass: "btn-danger",
+    onConfirm: async () => {
+      const res = await apiFetch(`/v1/ops/ai/providers/${encodeURIComponent(provider.id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        showBifrostResult("bifrost-provider-result", "danger", `Delete failed (${res.status}): ${res.data?.error || "error"}`);
+        showToast(`Delete failed (${res.status})`, "danger");
+        return;
+      }
+      if (state.bifrostProviderEditingId === provider.id) resetBifrostProviderForm();
+      showBifrostResult("bifrost-provider-result", "success", `Deleted AI provider ${provider.id}.`);
+      showToast(`Deleted AI provider ${provider.id}`, "success");
+      await refreshAll();
+    },
+  });
+}
+
+async function fetchBifrostProviderModels(providerId) {
+  const res = await apiFetch(`/v1/ops/ai/providers/${encodeURIComponent(providerId)}/models`);
+  if (res.status === 403) {
+    state.aiDenied = true;
+    renderBifrost();
+    return;
+  }
+  if (!res.ok) {
+    showBifrostResult("bifrost-provider-result", "danger", `Fetch models failed (${res.status}): ${res.data?.error || "error"}`);
+    return;
+  }
+  const data = res.data || {};
+  if (!data.ok) {
+    showBifrostResult(
+      "bifrost-provider-result",
+      "danger",
+      `Fetch models for ${providerId} failed: ${data.error || "error"}${data.status ? ` (HTTP ${data.status})` : ""}`,
+    );
+    showToast(`Fetch models failed for ${providerId}`, "danger");
+    return;
+  }
+  const ids = (data.models || []).map((m) => m.id);
+  if (state.bifrostProviderEditingId === providerId) {
+    $("bifrost-provider-models").value = ids.join(", ");
+  }
+  if (providerId === "bifrost") {
+    state.bifrostModels = { ...data, fetchedAt: new Date().toISOString() };
+    renderBifrost();
+  }
+  showBifrostResult(
+    "bifrost-provider-result",
+    "success",
+    `Fetched ${ids.length} model(s) from ${providerId}: ${ids.slice(0, 12).join(", ")}${ids.length > 12 ? "…" : ""}`,
+  );
+  showToast(`Fetched ${ids.length} models for ${providerId}`, "success");
+}
+
+async function saveBifrostTier(tierId) {
+  if (!canWriteAi()) return;
+  const modelInput = $(`bifrost-tier-model-${tierId}`);
+  const enabledInput = $(`bifrost-tier-enabled-${tierId}`);
+  const modelBinding = modelInput ? modelInput.value.trim() : "";
+  if (!modelBinding) {
+    showToast("Model / alias binding cannot be empty", "danger");
+    return;
+  }
+  const res = await apiFetch(`/v1/ops/ai/tiers/${encodeURIComponent(tierId)}`, {
+    method: "PUT",
+    body: { model_binding: modelBinding, enabled: enabledInput ? enabledInput.checked : true },
+  });
+  if (res.status === 403) {
+    state.aiDenied = true;
+    renderBifrost();
+    return;
+  }
+  if (!res.ok) {
+    showToast(`Tier update failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+    return;
+  }
+  showToast(`${res.data.tier.name} → ${res.data.tier.model_binding} (${res.data.tier.enabled ? "enabled" : "disabled"})`, "success");
+  await refreshAll();
+}
+
 async function refreshAiAgent() {
   const res = await apiFetch("/v1/ops/quanty/agent/status");
   if (res.status === 403) {
@@ -1614,6 +2495,9 @@ function setActiveNav(nav) {
   }
   applySectionVisibility();
   closeMobileRail();
+  if (nav === "bifrost" && state.me && hasCap("ai.read") && !state.aiDenied && !state.bifrostLiveLoaded) {
+    refreshBifrostLive();
+  }
 }
 
 function applySectionVisibility() {
@@ -1640,6 +2524,7 @@ function getCommandItems() {
     { label: "View: Staff Operators & 0ms Kill-Switch", hint: "Offboard control", run: () => setActiveNav("operators") },
     { label: "View: Per-Product Admin Plugins", hint: "Vault refs & AI tiers", run: () => setActiveNav("plugins") },
     { label: "View: Quanty AI Control Plane", hint: "Tiers, Bifrost & users", run: () => setActiveNav("ai") },
+    { label: "View: Bifrost AI Gateway", hint: "Overview, APIs, models, tiers, tests", run: () => setActiveNav("bifrost") },
     { label: "View: Immutable Audit Log", hint: "SHA-256 chain", run: () => setActiveNav("audit") },
     { label: "Action: Verify Audit Hash Chain", hint: "GET /v1/ops/audit/verify", run: () => verifyAuditNow() },
     { label: "Action: Toggle RBAC Capability Matrix", hint: "5-role allowlist", run: () => toggleRbacDrawer() },
@@ -1940,6 +2825,42 @@ function bindEvents() {
     await saveAiProviderConfig();
   });
   $("btn-ai-provider-check").addEventListener("click", () => checkAiProviderHealth());
+
+  // Bifrost AI gateway controls
+  $("btn-bifrost-overview-refresh").addEventListener("click", () => refreshBifrostOverview(true));
+  $("btn-bifrost-health").addEventListener("click", () => loadBifrostHealth());
+  $("btn-bifrost-test-all").addEventListener("click", () => testAllBifrostTiers());
+  $("btn-bifrost-models-refresh").addEventListener("click", () => loadBifrostModels());
+  $("form-bifrost-key").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await saveBifrostVirtualKey();
+  });
+  $("form-bifrost-provider").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await saveBifrostProvider();
+  });
+  $("btn-bifrost-provider-cancel").addEventListener("click", () => {
+    resetBifrostProviderForm();
+    renderBifrost();
+    showBifrostResult("bifrost-provider-result", "info", "Edit cancelled.");
+  });
+  $("btn-bifrost-provider-fetch-models").addEventListener("click", async () => {
+    const editingId = state.bifrostProviderEditingId;
+    if (!editingId) {
+      const idValue = $("bifrost-provider-id").value.trim();
+      if (!idValue) {
+        showBifrostResult(
+          "bifrost-provider-result",
+          "info",
+          "Save the AI API first (or enter an existing provider ID) before fetching models.",
+        );
+        return;
+      }
+      await fetchBifrostProviderModels(idValue);
+      return;
+    }
+    await fetchBifrostProviderModels(editingId);
+  });
 
   // Audit controls
   $("audit-limit").addEventListener("change", async () => {

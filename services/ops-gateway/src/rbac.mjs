@@ -37,6 +37,7 @@ export const ACTIONS = Object.freeze([
   "metrics.read",
   "ai.read",
   "ai.manage",
+  "ai.write",
 ]);
 
 const CAPABILITIES = {

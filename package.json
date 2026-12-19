@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node services/ops-gateway/src/index.mjs",
-    "test": "node --test services/ops-gateway/tests/ops-gateway.test.mjs services/ops-gateway/tests/ai-control.test.mjs",
-    "test:ops-gateway": "node --test services/ops-gateway/tests/ops-gateway.test.mjs services/ops-gateway/tests/ai-control.test.mjs"
+    "test": "node --test services/ops-gateway/tests/ops-gateway.test.mjs services/ops-gateway/tests/ai-control.test.mjs services/ops-gateway/tests/ai-keys.test.mjs services/ops-gateway/tests/agent-status.test.mjs",
+    "test:ops-gateway": "node --test services/ops-gateway/tests/ops-gateway.test.mjs services/ops-gateway/tests/ai-control.test.mjs services/ops-gateway/tests/ai-keys.test.mjs services/ops-gateway/tests/agent-status.test.mjs"
   }
 }

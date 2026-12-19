@@ -18,9 +18,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createOpsGateway } from "../src/server.mjs";
+import { decryptApiKey } from "../src/ai-control.mjs";
 
 const SESSION_SECRET = "test-ai-control-secret-not-real";
 const OPS_HOST = "admin.quantrinity.in";
+const INITIAL_RAW_KEY = "sk-live-super-secret-9f3a";
+const ROTATED_RAW_KEY = "sk-rotated-secret-wxyz";
 
 const state = {
   gateway: null,
@@ -29,6 +32,7 @@ const state = {
   dbPath: "",
   mockServer: null,
   mockPort: 0,
+  upstreamCalls: [],
 };
 
 function request(method, path, { host = OPS_HOST, token, body, headers = {}, secret } = {}) {
@@ -90,22 +94,71 @@ before(async () => {
   state.gateway.createOperator({ id: "op_support", role: "support_agent", displayName: "Support Agent" });
 
   state.mockServer = createServer((req, res) => {
-    if (req.url === "/health") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ status: "ok" }));
-      return;
-    }
-    if (req.url === "/admin/users?limit=50") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      let parsedBody = null;
+      try {
+        parsedBody = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        parsedBody = null;
+      }
+      const json = (status, payload, extraHeaders = {}) => {
+        res.writeHead(status, { "content-type": "application/json", ...extraHeaders });
+        res.end(JSON.stringify(payload));
+      };
+      state.upstreamCalls.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: parsedBody,
+      });
+      if (req.url === "/health") {
+        return json(200, { status: "ok", components: { db_pings: "ok" } });
+      }
+      if (req.url === "/v1/models" && req.method === "GET") {
+        if (!req.headers["x-bf-vk"] && !req.headers.authorization) {
+          return json(401, { error: { message: "virtual key is required" } });
+        }
+        return json(200, {
+          data: [
+            { id: "quanty/quant-core", created: 1767225600, owned_by: "quantrinity" },
+            { id: "quanty/quant-crust", created: 1767225600, owned_by: "quantrinity" },
+            { id: "quanty/quant-mantle", created: 1767225600, owned_by: "quantrinity" },
+          ],
+          key_statuses: [{ key_id: "44493e0f-6b66-4900-a260-edc79a8de92f", status: "success", provider: "quanty" }],
+        });
+      }
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        const model = typeof parsedBody?.model === "string" ? parsedBody.model : "";
+        if (model.includes("mantle")) {
+          return json(
+            429,
+            { error: { message: "rate limit exceeded for test", type: "rate_limit_error", code: "rate_limited" } },
+            { "retry-after": "3" },
+          );
+        }
+        if (model.includes("core")) {
+          return json(500, { error: { message: "upstream exploded" } });
+        }
+        return json(
+          200,
+          {
+            model: model || "quant-crust",
+            choices: [{ message: { role: "assistant", content: "ok" } }],
+            usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 },
+          },
+          { "x-bf-resolved-model": model || "quant-crust", "x-bf-provider": "quanty" },
+        );
+      }
+      if (req.url === "/admin/users?limit=50") {
+        return json(200, {
           users: [{ id: "u_1", email: "u***@example.com", tier: "mantle", api_keys: 2 }],
-        }),
-      );
-      return;
-    }
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "not_found" }));
+        });
+      }
+      return json(404, { error: "not_found" });
+    });
   });
   await new Promise((resolvePromise) => state.mockServer.listen(0, "127.0.0.1", resolvePromise));
   state.mockPort = state.mockServer.address().port;
@@ -133,6 +186,16 @@ test("ai-1. auth required on /v1/ops/ai/*: 401 without session, 404 on consumer 
     ["GET", "/v1/ops/ai/providers"],
     ["PUT", "/v1/ops/ai/providers", { id: "bifrost", base_url: "https://example.invalid" }],
     ["POST", "/v1/ops/ai/providers/bifrost/check"],
+    ["POST", "/v1/ops/ai/providers", { name: "x", kind: "custom", base_url: "https://example.com" }],
+    ["PUT", "/v1/ops/ai/providers/bifrost", { enabled: false }],
+    ["DELETE", "/v1/ops/ai/providers/some-provider"],
+    ["POST", "/v1/ops/ai/providers/bifrost/activate"],
+    ["GET", "/v1/ops/ai/providers/bifrost/models"],
+    ["GET", "/v1/ops/ai/bifrost/overview"],
+    ["GET", "/v1/ops/ai/bifrost/health"],
+    ["GET", "/v1/ops/ai/bifrost/models"],
+    ["POST", "/v1/ops/ai/bifrost/test-call", { tier: "crust" }],
+    ["POST", "/v1/ops/ai/bifrost/virtual-key", { api_key: "sk-denied" }],
     ["GET", "/v1/ops/ai/users"],
   ]) {
     const res = await request(method, path, { token: supportToken, body });
@@ -245,7 +308,7 @@ test("ai-5. providers PUT stores the key server-side and returns only masked las
   assert.equal(bifrostInitial.enabled, false);
   assert.equal(bifrostInitial.health, "not configured");
 
-  const rawKey = "sk-live-super-secret-9f3a";
+  const rawKey = INITIAL_RAW_KEY;
   const saved = await request("PUT", "/v1/ops/ai/providers", {
     token: superToken,
     body: {
@@ -263,10 +326,13 @@ test("ai-5. providers PUT stores the key server-side and returns only masked las
   const listed = await request("GET", "/v1/ops/ai/providers", { token: superToken });
   const bifrost = listed.body.providers.find((p) => p.id === "bifrost");
   assert.equal(bifrost.api_key, "••••9f3a");
+  assert.equal(bifrost.api_key_configured, true);
   assert.equal(listed.text.includes(rawKey), false);
 
   const stored = state.gateway.db.prepare("SELECT api_key FROM ai_providers WHERE id = 'bifrost'").get();
-  assert.equal(stored.api_key, rawKey, "raw key is persisted server-side for upstream calls");
+  assert.equal(stored.api_key.startsWith("enc:v1:"), true, "api_key must be encrypted at rest");
+  assert.equal(stored.api_key.includes(rawKey), false, "stored value must not contain the raw key");
+  assert.equal(decryptApiKey(stored.api_key, SESSION_SECRET), rawKey, "server-side decryption recovers the key");
 
   const badUrl = await request("PUT", "/v1/ops/ai/providers", {
     token: superToken,
@@ -329,4 +395,291 @@ test("ai-7. users endpoint is honest: configured:false by default and proxies wh
     if (savedToken === undefined) delete process.env.QUANTY_ADMIN_TOKEN;
     else process.env.QUANTY_ADMIN_TOKEN = savedToken;
   }
+});
+
+test("ai-8. AI provider registry: create/list/edit/activate/delete, encrypted keys, SSRF validation", async () => {
+  const superToken = await mint("op_super");
+  const rawProviderKey = "sk-provider-secret-abcd";
+
+  const created = await request("POST", "/v1/ops/ai/providers", {
+    token: superToken,
+    body: {
+      id: "openai-compat",
+      name: "OpenAI Compatible",
+      kind: "openai-compatible",
+      base_url: `http://127.0.0.1:${state.mockPort}`,
+      api_key: rawProviderKey,
+      models: "gpt-4o-mini, gpt-4.1, gpt-4o-mini",
+      enabled: true,
+      active: false,
+    },
+  });
+  assert.equal(created.status, 201, created.text);
+  assert.equal(created.body.provider.id, "openai-compat");
+  assert.equal(created.body.provider.kind, "openai-compatible");
+  assert.equal(created.body.provider.api_key, "••••abcd");
+  assert.deepEqual(created.body.provider.models, ["gpt-4o-mini", "gpt-4.1"]);
+  assert.equal(created.text.includes(rawProviderKey), false, "raw provider key must never be echoed");
+
+  const storedRow = state.gateway.db.prepare("SELECT api_key, api_key_last4 FROM ai_providers WHERE id = ?").get("openai-compat");
+  assert.equal(storedRow.api_key.startsWith("enc:v1:"), true, "provider key must be encrypted at rest");
+  assert.equal(storedRow.api_key.includes(rawProviderKey), false);
+  assert.equal(decryptApiKey(storedRow.api_key, SESSION_SECRET), rawProviderKey);
+  assert.equal(storedRow.api_key_last4, "abcd");
+
+  const duplicate = await request("POST", "/v1/ops/ai/providers", {
+    token: superToken,
+    body: { id: "openai-compat", name: "Dup", kind: "custom", base_url: "https://api.example.com" },
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.body.error, "provider_exists");
+
+  for (const badBody of [
+    { name: "Bad Kind", kind: "evil", base_url: "https://api.example.com" },
+    { name: "Metadata", kind: "custom", base_url: "https://169.254.169.254/latest/meta-data" },
+    { name: "Http Public", kind: "custom", base_url: "http://api.example.com" },
+    { name: "Bad Scheme", kind: "custom", base_url: "ftp://api.example.com" },
+    { name: "Bad Models", kind: "custom", base_url: "https://api.example.com", models: ["x".repeat(200)] },
+  ]) {
+    const res = await request("POST", "/v1/ops/ai/providers", { token: superToken, body: badBody });
+    assert.equal(res.status, 400, `${badBody.name}: ${res.text}`);
+  }
+
+  const httpsProvider = await request("POST", "/v1/ops/ai/providers", {
+    token: superToken,
+    body: { name: "HTTPS Example", kind: "custom", base_url: "https://api.example.com/v1" },
+  });
+  assert.equal(httpsProvider.status, 201, httpsProvider.text);
+  const httpsDeleted = await request("DELETE", `/v1/ops/ai/providers/${httpsProvider.body.provider.id}`, {
+    token: superToken,
+  });
+  assert.equal(httpsDeleted.status, 200);
+
+  const listed = await request("GET", "/v1/ops/ai/providers", { token: superToken });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.providers.some((p) => p.id === "openai-compat"), true);
+  assert.equal(listed.text.includes(rawProviderKey), false);
+
+  const updated = await request("PUT", "/v1/ops/ai/providers/openai-compat", {
+    token: superToken,
+    body: { name: "OpenAI Compat v2", models: ["gpt-4o-mini"], enabled: false },
+  });
+  assert.equal(updated.status, 200, updated.text);
+  assert.equal(updated.body.provider.name, "OpenAI Compat v2");
+  assert.deepEqual(updated.body.provider.models, ["gpt-4o-mini"]);
+  assert.equal(updated.body.provider.enabled, false);
+  assert.equal(updated.body.provider.api_key, "••••abcd", "blank key edit preserves existing masked key");
+
+  const rotated = await request("PUT", "/v1/ops/ai/providers/openai-compat", {
+    token: superToken,
+    body: { api_key: "sk-provider-rotated-9999" },
+  });
+  assert.equal(rotated.status, 200, rotated.text);
+  assert.equal(rotated.body.provider.api_key, "••••9999");
+  assert.equal(rotated.text.includes("sk-provider-rotated-9999"), false);
+
+  const activated = await request("POST", "/v1/ops/ai/providers/openai-compat/activate", { token: superToken });
+  assert.equal(activated.status, 200, activated.text);
+  assert.equal(activated.body.provider.active, true);
+  assert.equal(activated.body.provider.status, "active");
+
+  const afterActivate = await request("GET", "/v1/ops/ai/providers", { token: superToken });
+  const bifrostAfter = afterActivate.body.providers.find((p) => p.id === "bifrost");
+  assert.equal(bifrostAfter.status, "standby");
+  assert.equal(bifrostAfter.active, false);
+  const activeOnes = afterActivate.body.providers.filter((p) => p.active);
+  assert.equal(activeOnes.length, 1);
+  assert.equal(activeOnes[0].id, "openai-compat");
+
+  const modelsFetch = await request("GET", "/v1/ops/ai/providers/openai-compat/models", { token: superToken });
+  assert.equal(modelsFetch.status, 200, modelsFetch.text);
+  assert.equal(modelsFetch.body.ok, true);
+  assert.equal(modelsFetch.body.models.length, 3);
+
+  const protectedDelete = await request("DELETE", "/v1/ops/ai/providers/builtin-workers-ai", { token: superToken });
+  assert.equal(protectedDelete.status, 400);
+  assert.equal(protectedDelete.body.error, "provider_protected");
+
+  const deleted = await request("DELETE", "/v1/ops/ai/providers/openai-compat", { token: superToken });
+  assert.equal(deleted.status, 200, deleted.text);
+  assert.equal(deleted.body.deleted, true);
+  const missing = await request("DELETE", "/v1/ops/ai/providers/openai-compat", { token: superToken });
+  assert.equal(missing.status, 404);
+
+  const auditRows = state.gateway.audit.list(500).filter((row) => row.action.startsWith("ai.provider."));
+  assert.ok(auditRows.some((row) => row.action === "ai.provider.create" && row.target === "openai-compat"));
+  assert.ok(auditRows.some((row) => row.action === "ai.provider.activate" && row.target === "openai-compat"));
+  assert.ok(auditRows.some((row) => row.action === "ai.provider.delete" && row.target === "openai-compat"));
+  const auditJson = JSON.stringify(auditRows);
+  assert.equal(auditJson.includes(rawProviderKey), false, "raw provider key must never enter audit log");
+  assert.equal(auditJson.includes("sk-provider-rotated-9999"), false);
+});
+
+test("ai-9. Bifrost overview + virtual key set/rotate stays masked and encrypted", async () => {
+  const superToken = await mint("op_super");
+  await request("PUT", "/v1/ops/ai/providers", {
+    token: superToken,
+    body: { id: "bifrost", base_url: `http://127.0.0.1:${state.mockPort}`, enabled: true },
+  });
+
+  const overview = await request("GET", "/v1/ops/ai/bifrost/overview", { token: superToken });
+  assert.equal(overview.status, 200, overview.text);
+  assert.equal(overview.body.base_url, `http://127.0.0.1:${state.mockPort}`);
+  assert.equal(overview.body.virtual_key, "••••9f3a");
+  assert.equal(overview.body.virtual_key_configured, true);
+  assert.equal(overview.body.virtual_key_last4, "9f3a");
+  assert.equal(overview.body.upstream_provider, "quanty");
+  assert.equal(overview.body.upstream_base_url, "https://ai.quantrinity.in");
+  assert.equal(overview.body.upstream_chat_path, "/v1/chat/completions");
+  assert.equal(overview.body.tiers.length, 3);
+  assert.equal(overview.text.includes(INITIAL_RAW_KEY), false);
+
+  const rotated = await request("POST", "/v1/ops/ai/bifrost/virtual-key", {
+    token: superToken,
+    body: { api_key: ROTATED_RAW_KEY },
+  });
+  assert.equal(rotated.status, 200, rotated.text);
+  assert.equal(rotated.body.virtual_key, "••••wxyz");
+  assert.equal(rotated.body.virtual_key_last4, "wxyz");
+  assert.equal(rotated.body.virtual_key_configured, true);
+  assert.equal(rotated.text.includes(ROTATED_RAW_KEY), false, "rotated raw key must never be echoed");
+
+  const stored = state.gateway.db.prepare("SELECT api_key, api_key_last4 FROM ai_providers WHERE id = 'bifrost'").get();
+  assert.equal(stored.api_key.startsWith("enc:v1:"), true);
+  assert.equal(stored.api_key.includes(ROTATED_RAW_KEY), false);
+  assert.equal(decryptApiKey(stored.api_key, SESSION_SECRET), ROTATED_RAW_KEY);
+  assert.equal(stored.api_key_last4, "wxyz");
+
+  for (const badKey of ["", "ab", "••••wxyz"]) {
+    const res = await request("POST", "/v1/ops/ai/bifrost/virtual-key", {
+      token: superToken,
+      body: { api_key: badKey },
+    });
+    assert.equal(res.status, 400, `bad key "${badKey}" must be rejected`);
+    assert.equal(res.body.error, "invalid_api_key");
+  }
+
+  for (const badUrl of ["https://169.254.169.254/x", "http://metadata.google.internal", "http://example.com"]) {
+    const res = await request("PUT", "/v1/ops/ai/providers", {
+      token: superToken,
+      body: { id: "bifrost", base_url: badUrl },
+    });
+    assert.equal(res.status, 400, `${badUrl} must be rejected`);
+    assert.equal(res.body.error, "invalid_base_url");
+  }
+
+  const auditRow = state.gateway.audit
+    .list(500)
+    .find((row) => row.action === "ai.bifrost.key.set" && row.target === "bifrost");
+  assert.ok(auditRow, "virtual key rotation must be audited");
+  assert.equal(auditRow.metadata.virtualKeyMasked, "••••wxyz");
+  assert.equal(JSON.stringify(auditRow).includes(ROTATED_RAW_KEY), false);
+});
+
+test("ai-10. Bifrost health + model catalog use virtual key and return models/key_statuses", async () => {
+  const superToken = await mint("op_super");
+  const health = await request("GET", "/v1/ops/ai/bifrost/health", { token: superToken });
+  assert.equal(health.status, 200, health.text);
+  assert.equal(health.body.configured, true);
+  assert.equal(health.body.reachable, true);
+  assert.equal(health.body.status, 200);
+  assert.equal(health.body.health, "reachable");
+  assert.equal(typeof health.body.latency_ms, "number");
+
+  state.upstreamCalls.length = 0;
+  const models = await request("GET", "/v1/ops/ai/bifrost/models", { token: superToken });
+  assert.equal(models.status, 200, models.text);
+  assert.equal(models.body.ok, true);
+  assert.equal(models.body.status, 200);
+  assert.deepEqual(
+    models.body.models.map((m) => m.id),
+    ["quanty/quant-core", "quanty/quant-crust", "quanty/quant-mantle"],
+  );
+  assert.equal(models.body.key_statuses.length, 1);
+  assert.equal(models.body.key_statuses[0].status, "success");
+  assert.equal(models.body.key_statuses[0].provider, "quanty");
+  assert.equal(models.text.includes(ROTATED_RAW_KEY), false);
+
+  const upstream = state.upstreamCalls.find((call) => call.url === "/v1/models");
+  assert.ok(upstream, "models call must hit upstream /v1/models");
+  assert.equal(upstream.headers["x-bf-vk"], ROTATED_RAW_KEY, "models call must send x-bf-vk");
+  assert.equal(upstream.headers.authorization, `Bearer ${ROTATED_RAW_KEY}`);
+
+  const viaProvider = await request("GET", "/v1/ops/ai/providers/bifrost/models", { token: superToken });
+  assert.equal(viaProvider.status, 200);
+  assert.equal(viaProvider.body.ok, true);
+  assert.equal(viaProvider.body.models.length, 3);
+});
+
+test("ai-11. Bifrost test-call per tier reports success, 429 and 500 honestly", async () => {
+  const superToken = await mint("op_super");
+
+  for (const [id, binding] of [
+    ["crust", "quant-crust"],
+    ["mantle", "quant-mantle"],
+    ["core", "quant-core"],
+  ]) {
+    const res = await request("PUT", `/v1/ops/ai/tiers/${id}`, {
+      token: superToken,
+      body: { model_binding: binding, enabled: true },
+    });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(res.body.tier.model_binding, binding);
+  }
+  const tiers = await request("GET", "/v1/ops/ai/tiers", { token: superToken });
+  assert.deepEqual(
+    tiers.body.tiers.map((tier) => tier.model_binding),
+    ["quant-crust", "quant-mantle", "quant-core"],
+  );
+
+  const crust = await request("POST", "/v1/ops/ai/bifrost/test-call", {
+    token: superToken,
+    body: { tier: "crust" },
+  });
+  assert.equal(crust.status, 200, crust.text);
+  assert.equal(crust.body.ok, true);
+  assert.equal(crust.body.tier, "crust");
+  assert.equal(crust.body.model, "quant-crust");
+  assert.equal(crust.body.status, 200);
+  assert.equal(crust.body.reply, "ok");
+  assert.equal(typeof crust.body.latency_ms, "number");
+  assert.equal(crust.text.includes(ROTATED_RAW_KEY), false);
+
+  const mantle = await request("POST", "/v1/ops/ai/bifrost/test-call", {
+    token: superToken,
+    body: { tier: "mantle" },
+  });
+  assert.equal(mantle.status, 200, mantle.text);
+  assert.equal(mantle.body.ok, false);
+  assert.equal(mantle.body.status, 429);
+  assert.equal(mantle.body.rate_limited, true);
+  assert.equal(mantle.body.error_code, "rate_limited");
+  assert.equal(mantle.body.retry_after, "3");
+  assert.match(mantle.body.error, /rate limit/i);
+
+  const core = await request("POST", "/v1/ops/ai/bifrost/test-call", {
+    token: superToken,
+    body: { tier: "core" },
+  });
+  assert.equal(core.status, 200, core.text);
+  assert.equal(core.body.ok, false);
+  assert.equal(core.body.status, 500);
+  assert.match(core.body.error, /upstream exploded/i);
+
+  const badTier = await request("POST", "/v1/ops/ai/bifrost/test-call", {
+    token: superToken,
+    body: { tier: "platinum" },
+  });
+  assert.equal(badTier.status, 400);
+  assert.equal(badTier.body.error, "invalid_tier");
+
+  const auditRows = state.gateway.audit.list(500).filter((row) => row.action === "ai.bifrost.test_call");
+  assert.equal(auditRows.length >= 3, true);
+  assert.equal(JSON.stringify(auditRows).includes(ROTATED_RAW_KEY), false);
+
+  const chatCalls = state.upstreamCalls.filter((call) => call.url === "/v1/chat/completions");
+  const crustCall = chatCalls.find((call) => call.body?.model === "quant-crust");
+  assert.ok(crustCall, "crust test call must send quant-crust");
+  assert.equal(crustCall.body.messages[0].content, "Reply: ok");
+  assert.equal(crustCall.headers["x-bf-vk"], ROTATED_RAW_KEY);
 });

@@ -22,7 +22,7 @@ import { createAuditLog } from "./audit.mjs";
 import { createOperatorsRepo } from "./operators.mjs";
 import { createApprovalsRepo } from "./approvals.mjs";
 import { createPluginsRepo, publicPluginView, validatePluginManifest } from "./plugins.mjs";
-import { createAiControlRepo, maskApiKey } from "./ai-control.mjs";
+import { createAiControlRepo, createBifrostService } from "./ai-control.mjs";
 import {
   can,
   canApprove,
@@ -194,7 +194,8 @@ export function createOpsGateway(options = {}) {
   const operators = createOperatorsRepo(db);
   const approvals = createApprovalsRepo(db);
   const plugins = createPluginsRepo(db);
-  const aiControl = createAiControlRepo(db);
+  const aiControl = createAiControlRepo(db, { encryptionSecret: sessionSecret });
+  const bifrostService = createBifrostService(aiControl);
 
   /** token-hash -> session. Sessions are in-memory; the kill-switch purges them. */
   const sessions = new Map();
@@ -300,6 +301,40 @@ export function createOpsGateway(options = {}) {
       }
     }
     return status;
+  }
+
+  function decodeProviderId(raw) {
+    try {
+      const value = decodeURIComponent(raw);
+      return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function canManageAi(role) {
+    return can(role, "ai.manage") || can(role, "ai.write");
+  }
+
+  function providerPatchFromBody(body) {
+    const patch = {};
+    for (const field of [
+      "name",
+      "kind",
+      "status",
+      "base_url",
+      "api_key",
+      "models",
+      "enabled",
+      "active",
+      "upstream_provider",
+      "upstream_base_url",
+      "upstream_chat_path",
+      "clear_api_key",
+    ]) {
+      if (body[field] !== undefined) patch[field] = body[field];
+    }
+    return patch;
   }
 
   function decodeKeyPathId(raw) {
@@ -584,7 +619,7 @@ export function createOpsGateway(options = {}) {
       const aiTierMatch = /^\/v1\/ops\/ai\/tiers\/([^/]+)$/.exec(pathname);
       if (method === "PUT" && aiTierMatch) {
         const tierId = decodeURIComponent(aiTierMatch[1]);
-        if (!can(operator.role, "ai.manage")) {
+        if (!canManageAi(operator.role)) {
           denyAction(operator, "ai.manage", tierId, "denied", ip, session.sessionId, {
             reason: "capability_denied",
           });
@@ -624,7 +659,7 @@ export function createOpsGateway(options = {}) {
       }
 
       if (method === "PUT" && pathname === "/v1/ops/ai/providers") {
-        if (!can(operator.role, "ai.manage")) {
+        if (!canManageAi(operator.role)) {
           denyAction(operator, "ai.manage", "providers", "denied", ip, session.sessionId, {
             reason: "capability_denied",
           });
@@ -637,11 +672,7 @@ export function createOpsGateway(options = {}) {
             : typeof body.provider === "string" && body.provider.length > 0
               ? body.provider
               : "bifrost";
-        const patch = {};
-        if (body.base_url !== undefined) patch.base_url = body.base_url;
-        if (body.api_key !== undefined) patch.api_key = body.api_key;
-        if (body.enabled !== undefined) patch.enabled = body.enabled;
-        const provider = aiControl.updateProvider(providerId, patch);
+        const provider = aiControl.updateProvider(providerId, providerPatchFromBody(body));
         audit.append({
           actorId: operator.id,
           actorRole: operator.role,
@@ -660,65 +691,293 @@ export function createOpsGateway(options = {}) {
         return sendJson(res, 200, { provider });
       }
 
-      if (method === "POST" && pathname === "/v1/ops/ai/providers/bifrost/check") {
-        if (!can(operator.role, "ai.manage")) {
-          denyAction(operator, "ai.manage", "bifrost", "denied", ip, session.sessionId, {
+      if (method === "POST" && pathname === "/v1/ops/ai/providers") {
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", "providers", "denied", ip, session.sessionId, {
             reason: "capability_denied",
           });
           return sendJson(res, 403, { error: "forbidden" });
         }
-        const provider = aiControl.getProvider("bifrost");
-        const baseUrl = (provider?.base_url || "").trim();
-        if (!baseUrl) {
-          const updated = aiControl.setProviderHealth("bifrost", "not configured");
-          audit.append({
-            actorId: operator.id,
-            actorRole: operator.role,
-            action: "ai.provider.check",
-            target: "bifrost",
-            outcome: "success",
-            sessionId: session.sessionId,
-            ip,
-            metadata: { configured: false, reachable: false, health: updated.health },
+        const body = await readJson(req);
+        const provider = aiControl.createProvider({
+          id: body.id,
+          name: body.name,
+          kind: body.kind,
+          base_url: body.base_url,
+          api_key: body.api_key,
+          models: body.models,
+          enabled: body.enabled,
+          active: body.active,
+          upstream_provider: body.upstream_provider,
+          upstream_base_url: body.upstream_base_url,
+          upstream_chat_path: body.upstream_chat_path,
+        });
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.provider.create",
+          target: provider.id,
+          outcome: "success",
+          sessionId: session.sessionId,
+          ip,
+          metadata: {
+            name: provider.name,
+            kind: provider.kind,
+            base_url: provider.base_url,
+            apiKeyMasked: provider.api_key,
+            models: provider.models.length,
+            enabled: provider.enabled,
+            active: provider.active,
+          },
+        });
+        return sendJson(res, 201, { provider });
+      }
+
+      if (method === "GET" && pathname === "/v1/ops/ai/bifrost/overview") {
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
           });
-          return sendJson(res, 200, {
-            id: "bifrost",
-            configured: false,
-            reachable: false,
-            health: updated.health,
-          });
+          return sendJson(res, 403, { error: "forbidden" });
         }
-        let reachable = false;
-        let upstreamStatus = null;
-        try {
-          const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/health`, {
-            method: "GET",
-            signal: AbortSignal.timeout(3000),
+        return sendJson(res, 200, bifrostService.overview());
+      }
+
+      if (method === "GET" && pathname === "/v1/ops/ai/bifrost/health") {
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
           });
-          upstreamStatus = response.status;
-          reachable = response.ok;
-        } catch {
-          reachable = false;
+          return sendJson(res, 403, { error: "forbidden" });
         }
-        const health = reachable ? "reachable" : "unreachable";
-        aiControl.setProviderHealth("bifrost", health);
+        const result = await bifrostService.healthCheck("bifrost");
         audit.append({
           actorId: operator.id,
           actorRole: operator.role,
           action: "ai.provider.check",
           target: "bifrost",
-          outcome: reachable ? "success" : "failed",
+          outcome: result.reachable ? "success" : "failed",
           sessionId: session.sessionId,
           ip,
-          metadata: { configured: true, reachable, status: upstreamStatus, health },
+          metadata: {
+            configured: result.configured,
+            reachable: result.reachable,
+            status: result.status,
+            health: result.health,
+            latencyMs: result.latency_ms,
+          },
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "GET" && pathname === "/v1/ops/ai/bifrost/models") {
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const result = await bifrostService.fetchModels("bifrost");
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "POST" && pathname === "/v1/ops/ai/bifrost/test-call") {
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const body = await readJson(req);
+        const result = await bifrostService.testCall(body.tier);
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.bifrost.test_call",
+          target: result.tier,
+          outcome: result.ok ? "success" : "failed",
+          sessionId: session.sessionId,
+          ip,
+          metadata: {
+            tier: result.tier,
+            model: result.model,
+            httpStatus: result.status,
+            latencyMs: result.latency_ms,
+            errorCode: result.error_code,
+            rateLimited: result.rate_limited,
+          },
+        });
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "POST" && pathname === "/v1/ops/ai/bifrost/virtual-key") {
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const body = await readJson(req);
+        if (typeof body.api_key !== "string") {
+          throw Object.assign(new Error("invalid_api_key"), { status: 400 });
+        }
+        const candidate = body.api_key.trim();
+        if (candidate.length < 3 || candidate.length > 1024 || candidate.startsWith("••••")) {
+          throw Object.assign(new Error("invalid_api_key"), { status: 400 });
+        }
+        const provider = aiControl.updateProvider("bifrost", { api_key: candidate });
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.bifrost.key.set",
+          target: "bifrost",
+          outcome: "success",
+          sessionId: session.sessionId,
+          ip,
+          metadata: {
+            virtualKeyMasked: provider.api_key,
+            apiKeyLast4: provider.api_key_last4,
+          },
         });
         return sendJson(res, 200, {
-          id: "bifrost",
-          configured: true,
-          reachable,
-          status: upstreamStatus,
-          health,
+          ok: true,
+          virtual_key: provider.api_key,
+          virtual_key_configured: provider.api_key_configured,
+          virtual_key_last4: provider.api_key_last4,
+          provider,
         });
+      }
+
+      const aiProviderModelsMatch = /^\/v1\/ops\/ai\/providers\/([^/]+)\/models$/.exec(pathname);
+      if ((method === "GET" || method === "POST") && aiProviderModelsMatch) {
+        const providerId = decodeProviderId(aiProviderModelsMatch[1]);
+        if (!providerId) return sendJson(res, 400, { error: "invalid_provider_id" });
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", providerId, "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const result = await bifrostService.fetchModels(providerId);
+        return sendJson(res, 200, result);
+      }
+
+      const aiProviderActivateMatch = /^\/v1\/ops\/ai\/providers\/([^/]+)\/activate$/.exec(pathname);
+      if (method === "POST" && aiProviderActivateMatch) {
+        const providerId = decodeProviderId(aiProviderActivateMatch[1]);
+        if (!providerId) return sendJson(res, 400, { error: "invalid_provider_id" });
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", providerId, "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const provider = aiControl.setActiveProvider(providerId);
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.provider.activate",
+          target: providerId,
+          outcome: "success",
+          sessionId: session.sessionId,
+          ip,
+        });
+        return sendJson(res, 200, { provider });
+      }
+
+      const aiProviderMatch = /^\/v1\/ops\/ai\/providers\/([^/]+)$/.exec(pathname);
+      if (aiProviderMatch) {
+        const providerId = decodeProviderId(aiProviderMatch[1]);
+        if (!providerId) return sendJson(res, 400, { error: "invalid_provider_id" });
+
+        if (method === "GET") {
+          if (!can(operator.role, "ai.read")) {
+            denyAction(operator, "ai.read", providerId, "denied", ip, session.sessionId, {
+              reason: "capability_denied",
+            });
+            return sendJson(res, 403, { error: "forbidden" });
+          }
+          const provider = aiControl.getProvider(providerId);
+          if (!provider) return sendJson(res, 404, { error: "provider_not_found" });
+          return sendJson(res, 200, { provider });
+        }
+
+        if (method === "PUT") {
+          if (!canManageAi(operator.role)) {
+            denyAction(operator, "ai.manage", providerId, "denied", ip, session.sessionId, {
+              reason: "capability_denied",
+            });
+            return sendJson(res, 403, { error: "forbidden" });
+          }
+          const body = await readJson(req);
+          const provider = aiControl.updateProvider(providerId, providerPatchFromBody(body));
+          audit.append({
+            actorId: operator.id,
+            actorRole: operator.role,
+            action: "ai.provider.update",
+            target: providerId,
+            outcome: "success",
+            sessionId: session.sessionId,
+            ip,
+            metadata: {
+              name: provider.name,
+              kind: provider.kind,
+              base_url: provider.base_url,
+              apiKeyMasked: provider.api_key,
+              enabled: provider.enabled,
+              active: provider.active,
+              health: provider.health,
+            },
+          });
+          return sendJson(res, 200, { provider });
+        }
+
+        if (method === "DELETE") {
+          if (!canManageAi(operator.role)) {
+            denyAction(operator, "ai.manage", providerId, "denied", ip, session.sessionId, {
+              reason: "capability_denied",
+            });
+            return sendJson(res, 403, { error: "forbidden" });
+          }
+          const deleted = aiControl.deleteProvider(providerId);
+          audit.append({
+            actorId: operator.id,
+            actorRole: operator.role,
+            action: "ai.provider.delete",
+            target: providerId,
+            outcome: "success",
+            sessionId: session.sessionId,
+            ip,
+          });
+          return sendJson(res, 200, { ok: true, ...deleted });
+        }
+      }
+
+      if (method === "POST" && pathname === "/v1/ops/ai/providers/bifrost/check") {
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", "bifrost", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const result = await bifrostService.healthCheck("bifrost");
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.provider.check",
+          target: "bifrost",
+          outcome: result.reachable ? "success" : "failed",
+          sessionId: session.sessionId,
+          ip,
+          metadata: {
+            configured: result.configured,
+            reachable: result.reachable,
+            status: result.status,
+            health: result.health,
+            latencyMs: result.latency_ms,
+          },
+        });
+        return sendJson(res, 200, result);
       }
 
       if (method === "GET" && pathname === "/v1/ops/ai/users") {
@@ -798,7 +1057,7 @@ export function createOpsGateway(options = {}) {
           }
         }
 
-        if (!can(operator.role, "ai.manage")) {
+        if (!canManageAi(operator.role)) {
           denyAction(operator, "ai.manage", userId, "denied", ip, session.sessionId, {
             reason: "capability_denied",
           });
@@ -882,7 +1141,7 @@ export function createOpsGateway(options = {}) {
         const keyId = decodeKeyPathId(aiUserKeyMatch[2]);
         if (!userId) return sendJson(res, 400, { error: "invalid_user_id" });
         if (!keyId) return sendJson(res, 400, { error: "invalid_key_id" });
-        if (!can(operator.role, "ai.manage")) {
+        if (!canManageAi(operator.role)) {
           denyAction(operator, "ai.manage", `${userId}:${keyId}`, "denied", ip, session.sessionId, {
             reason: "capability_denied",
           });
