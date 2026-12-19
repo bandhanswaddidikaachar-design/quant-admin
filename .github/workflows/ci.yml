@@ -19,7 +19,7 @@ jobs:
   # per REPO_ONBOARDING_PLAYBOOK §1.
   license-ee-firewall:
     name: License / EE firewall + manifest
-    uses: quantrinitylab/quant-platform/.github/workflows/reusable-quant-ci.yml@93ca0b49ba09013b070c06d13e6bb9a41b1f5d1f
+    uses: bandhanswaddidikaachar-design/quant-platform/.github/workflows/reusable-quant-ci.yml@93ca0b49ba09013b070c06d13e6bb9a41b1f5d1f
     permissions:
       contents: read
     with:
