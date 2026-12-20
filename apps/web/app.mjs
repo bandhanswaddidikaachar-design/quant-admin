@@ -72,6 +72,7 @@ const state = {
   pluginFilter: "all",
   aiTiers: [],
   aiProviders: [],
+  aiPresets: [],
   aiUsers: null,
   aiAgent: null,
   aiKeyPanel: null,
@@ -83,6 +84,10 @@ const state = {
   bifrostModelsLoading: false,
   bifrostLiveLoaded: false,
   bifrostTest: {},
+  bifrostPlaygroundResult: null,
+  bifrostPlaygroundLoading: false,
+  bifrostCatalogFilter: "all",
+  bifrostCatalogSearch: "",
   bifrostProviderEditingId: null,
   auditEntries: [],
   auditDenied: false,
@@ -301,6 +306,7 @@ async function refreshAll() {
     pluginsRes,
     aiTiersRes,
     aiProvidersRes,
+    aiPresetsRes,
     aiUsersRes,
     aiAgentRes,
     bifrostRes,
@@ -314,6 +320,7 @@ async function refreshAll() {
     apiFetch("/v1/ops/plugins"),
     apiFetch("/v1/ops/ai/tiers"),
     apiFetch("/v1/ops/ai/providers"),
+    apiFetch("/v1/ops/ai/presets"),
     apiFetch("/v1/ops/ai/users"),
     apiFetch("/v1/ops/quanty/agent/status"),
     apiFetch("/v1/ops/ai/bifrost/overview"),
@@ -356,6 +363,7 @@ async function refreshAll() {
     state.aiDenied = false;
     if (aiTiersRes.ok) state.aiTiers = aiTiersRes.data.tiers || [];
     if (aiProvidersRes.ok) state.aiProviders = aiProvidersRes.data.providers || [];
+    if (aiPresetsRes.ok) state.aiPresets = aiPresetsRes.data.presets || [];
     if (aiUsersRes.ok) state.aiUsers = aiUsersRes.data;
     state.aiAgent = aiAgentRes.ok ? aiAgentRes.data : null;
     if (bifrostRes.ok) state.bifrostOverview = bifrostRes.data;
@@ -919,8 +927,11 @@ function renderAi() {
           ]),
           el("p", { className: "ai-tier-summary", text: tier.summary }),
           el("div", {}, [
-            el("div", { className: "plugin-sub-title", text: "Admin-only upstream model binding" }),
-            el("code", { className: "ai-model-binding mono", text: tier.model_binding }),
+            el("div", { className: "plugin-sub-title", text: "Upstream model & fallback chain" }),
+            el("code", { className: "ai-model-binding mono", text: `${tier.provider_id || "bifrost"} · ${tier.model_binding}` }),
+            tier.fallback_models?.length
+              ? el("div", { className: "muted mono bf-fallback-hint", text: `Fallbacks: ${tier.fallback_models.join(" -> ")}` })
+              : null,
           ]),
           el("div", { className: "approval-actions" }, [toggleBtn]),
         ]),
@@ -1224,15 +1235,234 @@ function healthBadgeClass(health) {
   return "badge-muted";
 }
 
+function providerMonogram(provider) {
+  const id = String(provider?.id || "").toLowerCase();
+  const preset = state.aiPresets.find((p) => p.id === id);
+  if (preset?.code) return preset.code;
+  const label = String(provider?.name || id || "AI").replace(/[^a-zA-Z0-9 ]+/g, " ").trim();
+  const parts = label.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return label.slice(0, 2).toUpperCase() || "AI";
+}
+
+function collectAllKnownModels() {
+  const entries = [];
+  const seen = new Set();
+  const push = (id, source, ownedBy = "") => {
+    const clean = String(id || "").trim();
+    if (!clean) return;
+    const key = `${source}::${clean}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ id: clean, source, ownedBy });
+  };
+  for (const m of state.bifrostModels?.models || []) {
+    push(m.id, m.provider || "bifrost", m.owned_by || "");
+  }
+  for (const p of state.aiProviders) {
+    for (const m of p.models || []) push(m, p.id, p.name || p.id);
+  }
+  for (const preset of state.aiPresets) {
+    for (const m of preset.models || []) {
+      const exists = entries.some((e) => e.id === m && e.source === preset.id);
+      if (!exists) push(m, `${preset.id} (preset)`, preset.name);
+    }
+  }
+  return entries;
+}
+
+function applyProviderPreset(preset) {
+  if (!preset || !canWriteAi()) return;
+  state.bifrostProviderEditingId = null;
+  $("bifrost-provider-name").value = preset.name || "";
+  $("bifrost-provider-id").value = preset.id === "custom" ? "" : preset.id;
+  $("bifrost-provider-id").disabled = false;
+  $("bifrost-provider-kind").value = preset.kind || "openai-compatible";
+  $("bifrost-provider-base-url").value = preset.base_url || "";
+  $("bifrost-provider-api-key").value = "";
+  $("bifrost-provider-models").value = (preset.models || []).join(", ");
+  $("bifrost-provider-upstream-name").value = preset.upstream_provider || "";
+  $("bifrost-provider-upstream-url").value = preset.upstream_base_url || "";
+  $("bifrost-provider-upstream-path").value = preset.upstream_chat_path || "";
+  $("bifrost-provider-enabled").checked = true;
+  $("bifrost-provider-active").checked = false;
+  $("btn-bifrost-provider-cancel").hidden = true;
+  $("btn-bifrost-provider-save").textContent = "Add AI Provider";
+  $("bifrost-provider-form-title").textContent = `Connect ${preset.name}`;
+  $("bifrost-provider-api-key-label").textContent = `${preset.key_label || "API Key"} (encrypted at rest)`;
+  $("bifrost-provider-key-hint").textContent = `Preset loaded for ${preset.name}. Paste your key and click Add AI Provider.`;
+
+  const existing = state.aiProviders.find((p) => p.id === preset.id);
+  if (existing && existing.id !== "builtin-workers-ai") {
+    editBifrostProvider(existing.id);
+    showBifrostResult(
+      "bifrost-provider-result",
+      "info",
+      `${preset.name} is already added — opened in edit mode. Paste a new key to rotate or leave blank to keep ${existing.api_key || "none"}.`,
+    );
+  } else {
+    showBifrostResult("bifrost-provider-result", "info", `Loaded ${preset.name} preset. Paste your API key and save.`);
+  }
+  const keyInput = $("bifrost-provider-api-key");
+  if (keyInput) {
+    keyInput.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => keyInput.focus(), 180);
+  }
+}
+
+function renderPlaygroundResultBox() {
+  const box = $("bf-play-result");
+  if (!box) return;
+  clearNode(box);
+  if (state.bifrostPlaygroundLoading) {
+    box.hidden = false;
+    box.className = "bf-play-result is-loading";
+    box.appendChild(el("div", { className: "muted", text: "Sending live prompt..." }));
+    return;
+  }
+  const r = state.bifrostPlaygroundResult;
+  if (!r) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.className = `bf-play-result ${r.ok ? "is-ok" : r.rate_limited ? "is-warn" : "is-fail"}`;
+  const metaPills = [
+    el("span", {
+      className: `badge ${r.ok ? "badge-success" : r.rate_limited ? "badge-amber" : "badge-danger"} mono tabular`,
+      text: `HTTP ${r.status ?? "ERR"}`,
+    }),
+    el("span", { className: "badge badge-muted mono tabular", text: `${r.latency_ms ?? 0} ms` }),
+    el("span", { className: "badge badge-info mono", text: `${r.provider_id || "bifrost"} / ${r.resolved_model || r.model || "--"}` }),
+  ];
+  if (r.fallback_used) {
+    metaPills.push(el("span", { className: "badge badge-amber", text: "Failover Used" }));
+  }
+  if (r.usage?.total_tokens) {
+    metaPills.push(
+      el("span", {
+        className: "badge badge-muted mono tabular",
+        text: `${r.usage.prompt_tokens} in / ${r.usage.completion_tokens} out / ${r.usage.total_tokens} tok`,
+      }),
+    );
+  }
+  box.appendChild(el("div", { className: "tier-row" }, metaPills));
+
+  if (r.ok) {
+    box.appendChild(el("pre", { className: "bf-play-reply", text: r.reply || "(empty response)" }));
+  } else {
+    box.appendChild(
+      el("div", {
+        className: "mono bf-play-err",
+        text: `${r.rate_limited ? "RATE LIMITED (429)" : r.error_code || "error"}: ${r.error || "request failed"}`,
+      }),
+    );
+  }
+
+  if (Array.isArray(r.attempts) && r.attempts.length > 1) {
+    const hopNodes = r.attempts.map((a, idx) =>
+      el("span", {
+        className: `badge ${a.ok ? "badge-success" : "badge-danger"} mono tabular`,
+        text: `${idx + 1}. ${a.model} (${a.status ?? "ERR"}, ${a.latency_ms}ms)`,
+      }),
+    );
+    box.appendChild(
+      el("div", { className: "bf-attempts-row" }, [
+        el("span", { className: "muted", text: "Trace:" }),
+        ...hopNodes,
+      ]),
+    );
+  }
+}
+
+async function runPlaygroundTest() {
+  if (!canWriteAi()) {
+    showToast("Admin capability required to send test prompts", "danger");
+    return;
+  }
+  const target = $("bf-play-target").value || "tier:crust";
+  const modelOverride = $("bf-play-model").value.trim();
+  const prompt = $("bf-play-prompt").value.trim() || "Reply: ok";
+  const tryFallbacks = $("bf-play-fallbacks").checked;
+
+  const payload = { prompt, try_fallbacks: tryFallbacks };
+  if (target.startsWith("tier:")) {
+    payload.tier = target.slice(5);
+  } else if (target.startsWith("provider:")) {
+    payload.provider_id = target.slice(9);
+  } else {
+    payload.tier = "crust";
+  }
+  if (modelOverride) payload.model = modelOverride;
+
+  state.bifrostPlaygroundLoading = true;
+  state.bifrostPlaygroundResult = null;
+  renderPlaygroundResultBox();
+
+  const res = await apiFetch("/v1/ops/ai/bifrost/test-call", { method: "POST", body: payload });
+  state.bifrostPlaygroundLoading = false;
+  if (!res.ok) {
+    state.bifrostPlaygroundResult = {
+      ok: false,
+      status: res.status,
+      latency_ms: res.latencyMs,
+      error: res.data?.error || `HTTP ${res.status}`,
+      error_code: `http_${res.status}`,
+      provider_id: payload.provider_id || "bifrost",
+      model: modelOverride || payload.tier,
+      attempts: [],
+    };
+  } else {
+    state.bifrostPlaygroundResult = res.data;
+    if (payload.tier) {
+      state.bifrostTest = {
+        ...state.bifrostTest,
+        [payload.tier]: { loading: false, result: res.data, error: null },
+      };
+    }
+  }
+  renderPlaygroundResultBox();
+  renderBifrost();
+  const r = state.bifrostPlaygroundResult;
+  if (r.ok) showToast(`Live reply received (${r.latency_ms} ms${r.fallback_used ? ", failover" : ""})`, "success");
+  else showToast(`Test failed: ${r.error || `HTTP ${r.status}`}`, "danger");
+}
+
+async function quickAssignModelToTier(tierId, modelId, sourceProviderId) {
+  if (!canWriteAi()) return;
+  const body = { model_binding: modelId };
+  if (
+    sourceProviderId &&
+    !sourceProviderId.includes("(preset)") &&
+    state.aiProviders.some((p) => p.id === sourceProviderId && p.id !== "builtin-workers-ai")
+  ) {
+    body.provider_id = sourceProviderId;
+  }
+  const res = await apiFetch(`/v1/ops/ai/tiers/${encodeURIComponent(tierId)}`, {
+    method: "PUT",
+    body,
+  });
+  if (!res.ok) {
+    showToast(`Assign failed (${res.status}): ${res.data?.error || "error"}`, "danger");
+    return;
+  }
+  showToast(`Assigned ${modelId} to ${res.data.tier.name}`, "success");
+  await refreshAll();
+}
+
 function renderBifrost() {
   const overviewCard = $("bifrost-overview-card");
   if (!overviewCard) return;
   const keyStatus = $("bifrost-key-status");
   const testGrid = $("bifrost-test-grid");
   const providersList = $("bifrost-providers-list");
+  const presetStrip = $("bifrost-preset-strip");
   const tiersList = $("bifrost-tiers-list");
   const modelsContainer = $("bifrost-models-container");
+  const catalogFilters = $("bifrost-catalog-filters");
   const keyStatusesEl = $("bifrost-key-statuses");
+  const datalistEl = $("ai-all-models-datalist");
+  const playTargetEl = $("bf-play-target");
   const overviewBadge = $("bifrost-overview-badge");
   const keyBadge = $("bifrost-key-badge");
   const testBadge = $("bifrost-test-badge");
@@ -1242,14 +1472,26 @@ function renderBifrost() {
   const navCount = $("nav-count-bifrost");
   const healthBox = $("bifrost-health-result");
 
-  for (const node of [overviewCard, keyStatus, testGrid, providersList, tiersList, modelsContainer, keyStatusesEl]) {
-    clearNode(node);
+  for (const node of [
+    overviewCard,
+    keyStatus,
+    testGrid,
+    providersList,
+    presetStrip,
+    tiersList,
+    modelsContainer,
+    catalogFilters,
+    keyStatusesEl,
+    datalistEl,
+  ]) {
+    if (node) clearNode(node);
   }
 
   const canRead = hasCap("ai.read");
   const canManage = canWriteAi();
   setFormControlsDisabled("form-bifrost-key", !canManage);
   setFormControlsDisabled("form-bifrost-provider", !canManage);
+  setFormControlsDisabled("form-bifrost-playground", !canManage);
   $("btn-bifrost-health").disabled = !canRead;
   $("btn-bifrost-overview-refresh").disabled = !canRead;
   $("btn-bifrost-test-all").disabled = !canManage;
@@ -1274,8 +1516,8 @@ function renderBifrost() {
       denied("403 Forbidden — ai.read capability required", `Role "${state.me?.operator?.role}" cannot view the Bifrost AI gateway.`),
     );
     keyStatus.appendChild(denied("Virtual key management is admin-only", "Requires ai.read / ai.manage."));
-    testGrid.appendChild(denied("Test console is admin-only", "Requires ai.manage to send test calls."));
-    providersList.appendChild(denied("AI API providers are admin-only", "Requires ai.read / ai.manage."));
+    testGrid.appendChild(denied("Playground is admin-only", "Requires ai.manage to send test prompts."));
+    providersList.appendChild(denied("AI providers are admin-only", "Requires ai.read / ai.manage."));
     modelsContainer.appendChild(denied("Model catalog is admin-only", "Requires ai.read."));
     tiersList.appendChild(denied("Tier mapping is admin-only", "Requires ai.read."));
     return;
@@ -1283,31 +1525,21 @@ function renderBifrost() {
 
   const overview = state.bifrostOverview || {};
   const bifrostProvider = state.aiProviders.find((p) => p.id === "bifrost") || {};
+  const activeProviders = state.aiProviders.filter((p) => p.id !== "builtin-workers-ai");
   navCount.textContent = String(state.aiProviders.length);
 
-  // ---- Overview card ----
+  // ---- Overview hero strip ----
   const storedHealth = overview.health || bifrostProvider.health || "not configured";
   overviewBadge.className = `badge ${healthBadgeClass(storedHealth)}`;
   overviewBadge.textContent = storedHealth;
-  overviewCard.appendChild(bifrostKv("Bifrost Base URL", overview.base_url || "not configured"));
-  overviewCard.appendChild(bifrostKv("Virtual Key", overview.virtual_key_configured ? overview.virtual_key : "not set"));
+  overviewCard.appendChild(bifrostKv("Gateway Endpoint", overview.base_url || "not configured"));
+  overviewCard.appendChild(bifrostKv("Active Primary", activeProviders.find((p) => p.active)?.name || "Cloudflare built-in"));
+  overviewCard.appendChild(bifrostKv("Configured Providers", `${activeProviders.filter((p) => p.api_key_configured).length} / ${activeProviders.length} with keys`, false));
   overviewCard.appendChild(
     bifrostKv(
-      "Virtual Key Status",
-      overview.virtual_key_configured ? `configured · last4 ${overview.virtual_key_last4}` : "not configured",
-    ),
-  );
-  overviewCard.appendChild(bifrostKv("Gateway Enabled", overview.enabled ? "yes" : "no"));
-  overviewCard.appendChild(bifrostKv("Provider Status", overview.active ? "active" : "standby"));
-  overviewCard.appendChild(bifrostKv("Health (stored)", storedHealth));
-  overviewCard.appendChild(bifrostKv("Upstream Provider", overview.upstream_provider || "not set"));
-  overviewCard.appendChild(bifrostKv("Upstream Base URL", overview.upstream_base_url || "not set"));
-  overviewCard.appendChild(bifrostKv("Chat Completions Path", overview.upstream_chat_path || "not set"));
-  overviewCard.appendChild(
-    bifrostKv(
-      "Tier Bindings",
+      "Tier Routes",
       (overview.tiers || state.aiTiers)
-        .map((tier) => `${tier.id} → ${tier.model_binding}`)
+        .map((tier) => `${tier.name}: ${tier.model_binding}`)
         .join(" · ") || "--",
     ),
   );
@@ -1316,7 +1548,7 @@ function renderBifrost() {
     if (state.bifrostHealthLoading) {
       healthBox.hidden = false;
       healthBox.className = "result-box alert alert-info";
-      healthBox.textContent = "Checking Bifrost /health ...";
+      healthBox.textContent = "Checking live gateway /health ...";
     } else if (state.bifrostHealth) {
       const h = state.bifrostHealth;
       if (h.health === undefined && h.status === undefined && h.configured === undefined) {
@@ -1326,172 +1558,126 @@ function renderBifrost() {
       } else if (!h.configured) {
         healthBox.hidden = false;
         healthBox.className = "result-box alert alert-info";
-        healthBox.textContent = "Bifrost base URL is not configured. Set it in the provider editor below.";
+        healthBox.textContent = "Bifrost base URL is not configured yet. Use the Bifrost preset below to connect.";
       } else if (h.reachable) {
-        const detail = h.detail?.status ? ` · body status: ${h.detail.status}` : "";
+        const detail = h.detail?.status ? ` · status: ${h.detail.status}` : "";
         healthBox.hidden = false;
         healthBox.className = "result-box alert alert-success";
-        healthBox.textContent = `Live health: reachable · HTTP ${h.status} · ${h.latency_ms} ms${detail}`;
+        healthBox.textContent = `Gateway reachable · HTTP ${h.status} · ${h.latency_ms} ms${detail}`;
       } else {
         healthBox.hidden = false;
         healthBox.className = "result-box alert alert-danger";
-        healthBox.textContent = `Live health: unreachable${h.status ? ` · HTTP ${h.status}` : ""} · ${h.latency_ms} ms${h.error ? ` · ${h.error}` : ""}`;
+        healthBox.textContent = `Gateway unreachable${h.status ? ` · HTTP ${h.status}` : ""} · ${h.latency_ms} ms${h.error ? ` · ${h.error}` : ""}`;
       }
     } else {
       healthBox.hidden = true;
     }
   }
 
-  // ---- Virtual key status card ----
+  // ---- Inline Virtual Key strip ----
   keyBadge.className = `badge ${overview.virtual_key_configured ? "badge-success" : "badge-muted"}`;
-  keyBadge.textContent = overview.virtual_key_configured ? `Configured · ${overview.virtual_key}` : "Not set";
-  keyStatus.appendChild(bifrostKv("Stored Key (masked)", overview.virtual_key_configured ? overview.virtual_key : "not set"));
-  keyStatus.appendChild(bifrostKv("Last 4", overview.virtual_key_last4 || "--"));
-  keyStatus.appendChild(bifrostKv("Status", overview.virtual_key_configured ? "configured" : "not configured"));
-  keyStatus.appendChild(bifrostKv("At-rest Storage", "AES-256-GCM encrypted · write-only"));
+  keyBadge.textContent = overview.virtual_key_configured ? `Active · ${overview.virtual_key}` : "Not set";
+  keyStatus.appendChild(
+    el("span", {
+      className: "muted mono",
+      text: overview.virtual_key_configured
+        ? `Stored: ${overview.virtual_key} (last4 ${overview.virtual_key_last4}) · Upstream: ${overview.upstream_provider || "quanty"} (${overview.upstream_base_url || "--"})`
+        : "No virtual key stored yet. Paste your Bifrost virtual key to enable live /v1/models and tier checks.",
+    }),
+  );
   $("bifrost-key-input").placeholder = overview.virtual_key_configured
-    ? `Rotate key (current: ${overview.virtual_key})`
+    ? `Rotate virtual key (current: ${overview.virtual_key})`
     : "Paste Bifrost virtual key";
 
-  // ---- Test console ----
-  const tiers = bifrostDefaultTiers();
-  let testedCount = 0;
-  let okCount = 0;
-  let runningCount = 0;
-  for (const tier of tiers) {
-    const entry = state.bifrostTest[tier.id] || {};
-    const result = entry.result || null;
-    if (result) {
-      testedCount += 1;
-      if (result.ok) okCount += 1;
-    }
-    if (entry.loading) runningCount += 1;
-    const resultChildren = [];
-    if (entry.loading) {
-      const loadingNode = el("div", { className: "bifrost-test-result" }, [
-        el("span", { text: `Sending "Reply: ok" to ${tier.model_binding} ...` }),
-      ]);
-      resultChildren.push(loadingNode);
-    } else if (entry.error) {
-      const errorNode = el("div", { className: "bifrost-test-result is-fail" }, [
-        el("span", { className: "mono", text: `Request failed: ${entry.error.error || "error"}` }),
-      ]);
-      resultChildren.push(errorNode);
-    } else if (result) {
-      const cls = result.ok ? "is-ok" : result.rate_limited ? "is-warn" : "is-fail";
-      const lines = [
-        el("span", {
-          className: "mono tabular",
-          text: `HTTP ${result.status ?? "error"} · ${result.latency_ms} ms · ${result.model || tier.model_binding}`,
-        }),
-      ];
-      if (result.ok) {
-        lines.push(el("span", { className: "mono", text: `reply: ${result.reply || "(empty)"}` }));
-        if (result.resolved_model) {
-          lines.push(el("span", { className: "mono muted", text: `resolved: ${result.resolved_model}` }));
-        }
-      } else {
-        lines.push(
-          el("span", {
-            className: "mono",
-            text: `${result.rate_limited ? "RATE LIMITED (429)" : result.error_code || "error"}: ${result.error || "failed"}`,
-          }),
-        );
-        if (result.retry_after) lines.push(el("span", { className: "mono muted", text: `retry-after: ${result.retry_after}` }));
-      }
-      resultChildren.push(el("div", { className: `bifrost-test-result ${cls}` }, lines));
-    } else {
-      resultChildren.push(
-        el("div", { className: "bifrost-test-result" }, [
-          el("span", { className: "muted", text: "Not tested yet. Click Test to send a tiny completion." }),
-        ]),
-      );
-    }
-
-    testGrid.appendChild(
-      el("article", { className: "bifrost-test-card" }, [
-        el("div", { className: "plugin-head" }, [
-          el("div", {}, [
-            el("div", { className: "plugin-name", text: tier.name }),
-            el("div", { className: "muted mono", text: `${tier.id} → ${tier.model_binding}` }),
-          ]),
-          tier.premium ? el("span", { className: "badge badge-amber", text: "Premium" }) : null,
-        ]),
-        el(
-          "button",
-          {
-            type: "button",
-            className: "btn btn-primary btn-sm",
-            disabled: !canManage || Boolean(entry.loading),
-            onClick: () => testBifrostTier(tier.id),
-          },
-          [el("span", { text: entry.loading ? "Testing..." : `Test ${tier.name}` })],
-        ),
-        ...resultChildren,
-      ]),
+  // ---- Quick-Add Provider Presets (Braintrust-style) ----
+  const presetsToShow =
+    state.aiPresets.length > 0
+      ? state.aiPresets
+      : [
+          { id: "bifrost", code: "BF", name: "Bifrost Gateway" },
+          { id: "openai", code: "OA", name: "OpenAI" },
+          { id: "gemini", code: "GM", name: "Google Gemini" },
+          { id: "anthropic", code: "AN", name: "Anthropic" },
+          { id: "deepseek", code: "DS", name: "DeepSeek" },
+          { id: "openrouter", code: "OR", name: "OpenRouter" },
+        ];
+  for (const preset of presetsToShow) {
+    const alreadyConfigured = state.aiProviders.some((p) => p.id === preset.id && p.api_key_configured);
+    presetStrip.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          className: `bf-preset-pill ${alreadyConfigured ? "is-configured" : ""}`,
+          disabled: !canManage,
+          onClick: () => applyProviderPreset(preset),
+        },
+        [
+          el("span", { className: "bf-monogram-xs mono", text: preset.code || preset.id.slice(0, 2).toUpperCase() }),
+          el("span", { text: preset.name }),
+          alreadyConfigured ? el("span", { className: "dot dot-green" }) : null,
+        ],
+      ),
     );
   }
-  testBadge.className = `badge ${runningCount > 0 ? "badge-amber" : testedCount > 0 ? (okCount === testedCount ? "badge-success" : "badge-danger") : "badge-muted"}`;
-  testBadge.textContent =
-    runningCount > 0
-      ? `Running ${runningCount}...`
-      : testedCount > 0
-        ? `${okCount}/${testedCount} ok`
-        : "Idle";
 
-  // ---- Providers / AI APIs ----
+  // ---- Provider Vault Grid (Braintrust-style rows) ----
   providerCount.textContent = `${state.aiProviders.length} Providers`;
   if (state.aiProviders.length === 0) {
     providersList.appendChild(
       el("div", { className: "empty-state" }, [
         el("strong", { text: "No AI providers configured" }),
-        el("span", { text: "Use Add AI API below to register a Bifrost, openai-compatible or custom provider." }),
+        el("span", { text: "Click any preset above to connect OpenAI, Gemini, Anthropic, DeepSeek, or Bifrost." }),
       ]),
     );
   } else {
     for (const provider of state.aiProviders) {
       if (provider.id === "builtin-workers-ai") {
         providersList.appendChild(
-          el("div", { className: "vault-item" }, [
-            el("div", { className: "vault-item-top" }, [
-              el("strong", { className: "mono", text: provider.id }),
-              el("span", { className: "badge badge-success" }, [ICONS.check(), el("span", { text: provider.status || "active" })]),
+          el("article", { className: "bf-provider-card is-builtin" }, [
+            el("div", { className: "bf-provider-head" }, [
+              el("div", { className: "bf-provider-identity" }, [
+                el("div", { className: "bf-monogram mono", text: "CF" }),
+                el("div", { className: "bf-provider-titles" }, [
+                  el("div", { className: "plugin-name", text: "Cloudflare Workers AI" }),
+                  el("div", { className: "muted mono", text: "builtin-workers-ai · managed fallback" }),
+                ]),
+              ]),
+              el("div", { className: "tier-row" }, [
+                el("span", { className: "badge badge-success" }, [ICONS.check(), el("span", { text: "Built-in" })]),
+              ]),
             ]),
-            el("span", { className: "muted mono", text: `kind: ${provider.kind} · built-in provider (read-only)` }),
           ]),
         );
         continue;
       }
-      const isBifrost = provider.id === "bifrost";
-      const keyHint = isBifrost ? "Stored key" : "Stored key";
-      const card = el("article", { className: "bifrost-provider-card" }, [
-        el("div", { className: "plugin-head" }, [
-          el("div", {}, [
-            el("div", { className: "plugin-name", text: provider.name || provider.id }),
-            el("div", { className: "muted mono", text: `${provider.id} · kind: ${provider.kind}` }),
+
+      const card = el("article", { className: `bf-provider-card ${provider.active ? "is-active-provider" : ""}` }, [
+        el("div", { className: "bf-provider-head" }, [
+          el("div", { className: "bf-provider-identity" }, [
+            el("div", { className: "bf-monogram mono", text: providerMonogram(provider) }),
+            el("div", { className: "bf-provider-titles" }, [
+              el("div", { className: "plugin-name", text: provider.name || provider.id }),
+              el("div", { className: "muted mono", text: provider.base_url || "Base URL not set" }),
+            ]),
           ]),
           el("div", { className: "tier-row" }, [
             el("span", {
-              className: `badge ${provider.active ? "badge-success" : "badge-muted"}`,
-              text: provider.active ? "active" : "standby",
+              className: `badge ${provider.api_key_configured ? "badge-success" : "badge-amber"}`,
+              text: provider.api_key_configured ? `Configured ${provider.api_key}` : "No key",
             }),
-            el("span", {
-              className: `badge ${provider.enabled ? "badge-success" : "badge-muted"}`,
-              text: provider.enabled ? "enabled" : "disabled",
-            }),
-            el("span", { className: `badge ${healthBadgeClass(provider.health)}`, text: provider.health || "unknown" }),
+            provider.active ? el("span", { className: "badge badge-info", text: "Primary" }) : null,
+            el("span", { className: `badge ${healthBadgeClass(provider.health)}`, text: provider.health || "unchecked" }),
           ]),
         ]),
-        el("div", { className: "bifrost-overview-grid" }, [
-          bifrostKv("Base URL", provider.base_url || "not set"),
-          bifrostKv(`${keyHint} (masked)`, provider.api_key || "not set"),
-          bifrostKv("Models", provider.models?.length ? provider.models.join(", ") : "not listed"),
-          bifrostKv("Upstream Provider", provider.upstream_provider || "—"),
-          bifrostKv("Upstream Base URL", provider.upstream_base_url || "—"),
-          bifrostKv("Chat Completions Path", provider.upstream_chat_path || "—"),
-          bifrostKv("Updated", provider.updated_at ? formatUtc(provider.updated_at) : "--"),
+        el("div", { className: "bf-provider-meta" }, [
+          el("span", {
+            className: "muted mono",
+            text: provider.models?.length ? `${provider.models.length} models: ${provider.models.slice(0, 4).join(", ")}${provider.models.length > 4 ? "…" : ""}` : "No models saved yet — click Fetch Models",
+          }),
+          el("span", { className: "muted mono", text: provider.enabled ? "Enabled" : "Disabled" }),
         ]),
-        el("div", { className: "inline-form-actions" }, [
+        el("div", { className: "bf-provider-actions" }, [
           el(
             "button",
             {
@@ -1501,6 +1687,19 @@ function renderBifrost() {
               onClick: () => fetchBifrostProviderModels(provider.id),
             },
             [el("span", { text: "Fetch Models" })],
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              disabled: !canManage,
+              onClick: () => {
+                if (playTargetEl) playTargetEl.value = `provider:${provider.id}`;
+                $("bf-play-prompt")?.scrollIntoView({ behavior: "smooth", block: "center" });
+              },
+            },
+            [el("span", { text: "Test" })],
           ),
           el(
             "button",
@@ -1520,7 +1719,7 @@ function renderBifrost() {
               disabled: !canManage || provider.active,
               onClick: () => activateBifrostProvider(provider.id),
             },
-            [el("span", { text: provider.active ? "Active" : "Set Active" })],
+            [el("span", { text: provider.active ? "Primary" : "Set Primary" })],
           ),
           el(
             "button",
@@ -1541,40 +1740,70 @@ function renderBifrost() {
   // Provider form state hints (do not clobber values while typing)
   const editingId = state.bifrostProviderEditingId;
   const editingProvider = editingId ? state.aiProviders.find((p) => p.id === editingId) : null;
-  $("bifrost-provider-form-title").textContent = editingId ? `Edit AI API — ${editingId}` : "Add AI API";
-  $("btn-bifrost-provider-save").textContent = editingId ? "Save Changes" : "Add AI API";
+  if (editingId) {
+    $("bifrost-provider-form-title").textContent = `Edit Provider — ${editingProvider?.name || editingId}`;
+    $("btn-bifrost-provider-save").textContent = "Save Changes";
+  }
   $("btn-bifrost-provider-cancel").hidden = !editingId;
   $("bifrost-provider-key-hint").textContent = editingProvider
     ? `Stored key: ${editingProvider.api_key || "not set"} (leave blank to keep)`
-    : "Stored key: not set";
+    : "Keys are encrypted with AES-256-GCM before storage.";
   $("bifrost-provider-id").disabled = Boolean(editingId) || !canManage;
 
-  // ---- Tiers ----
+  // ---- Shared datalist of all known models ----
+  const allCatalogEntries = collectAllKnownModels();
+  const uniqueIds = new Set();
+  for (const entry of allCatalogEntries) {
+    if (uniqueIds.has(entry.id)) continue;
+    uniqueIds.add(entry.id);
+    datalistEl.appendChild(el("option", { value: entry.id }));
+  }
+
+  // ---- Tier Studio (3-column Crust / Mantle / Core with provider + fallback chain) ----
+  const tiers = bifrostDefaultTiers();
   tiersBadge.textContent = `${tiers.length} Tiers`;
   for (const tier of tiers) {
+    const providerSelect = el("select", { id: `bifrost-tier-provider-${tier.id}` }, [
+      el("option", { value: "" }, ["Auto (Bifrost Gateway)"]),
+      ...activeProviders.map((p) => el("option", { value: p.id }, [`${p.name || p.id}${p.api_key_configured ? "" : " (no key)"}`])),
+    ]);
+    providerSelect.value = tier.provider_id || "";
+    providerSelect.disabled = !canManage;
+
     const modelInput = el("input", {
       id: `bifrost-tier-model-${tier.id}`,
       type: "text",
+      list: "ai-all-models-datalist",
       value: tier.model_binding || "",
       maxlength: "256",
       placeholder: `quant-${tier.id}`,
     });
     modelInput.disabled = !canManage;
+
+    const fallbackInput = el("input", {
+      id: `bifrost-tier-fallbacks-${tier.id}`,
+      type: "text",
+      list: "ai-all-models-datalist",
+      value: Array.isArray(tier.fallback_models) ? tier.fallback_models.join(", ") : "",
+      maxlength: "1000",
+      placeholder: "e.g. gpt-4.1-mini, gemini-2.5-flash",
+    });
+    fallbackInput.disabled = !canManage;
+
     const enabledInput = el("input", { id: `bifrost-tier-enabled-${tier.id}`, type: "checkbox" });
     enabledInput.checked = Boolean(tier.enabled);
     enabledInput.disabled = !canManage;
-    const saveBtn = el(
-      "button",
-      {
-        type: "button",
-        className: "btn btn-primary btn-sm",
-        disabled: !canManage,
-        onClick: () => saveBifrostTier(tier.id),
-      },
-      [el("span", { text: "Save" })],
+
+    const chainSteps = [tier.model_binding, ...(Array.isArray(tier.fallback_models) ? tier.fallback_models : [])].filter(Boolean);
+    const chainNodes = chainSteps.map((m, idx) =>
+      el("span", {
+        className: `badge ${idx === 0 ? "badge-info" : "badge-muted"} mono`,
+        text: `${idx + 1}. ${m}`,
+      }),
     );
+
     tiersList.appendChild(
-      el("article", { className: "bifrost-tier-card" }, [
+      el("article", { className: `bf-tier-card tier-accent-${tier.id}` }, [
         el("div", { className: "plugin-head" }, [
           el("div", {}, [
             el("div", { className: "plugin-name", text: tier.name }),
@@ -1582,38 +1811,185 @@ function renderBifrost() {
           ]),
           el("div", { className: "tier-row" }, [
             tier.premium
-              ? el("span", { className: "badge badge-amber", text: "Premium" })
-              : el("span", { className: "badge badge-muted", text: "Standard" }),
+              ? el("span", { className: "badge badge-amber", text: "Deep" })
+              : el("span", { className: "badge badge-muted", text: tier.id === "crust" ? "Fast" : "Balanced" }),
             el("span", {
               className: `badge ${tier.enabled ? "badge-success" : "badge-muted"}`,
-              text: tier.enabled ? "Enabled" : "Disabled",
+              text: tier.enabled ? "On" : "Off",
             }),
           ]),
         ]),
         el("p", { className: "ai-tier-summary", text: tier.summary || "" }),
-        el("div", { className: "bifrost-tier-row" }, [
-          el("div", { className: "field" }, [
-            el("label", { for: `bifrost-tier-model-${tier.id}`, text: "Model / Alias Binding" }),
-            modelInput,
-          ]),
+        el("div", { className: "field" }, [
+          el("label", { for: `bifrost-tier-provider-${tier.id}`, text: "Routing Provider" }),
+          providerSelect,
+        ]),
+        el("div", { className: "field" }, [
+          el("label", { for: `bifrost-tier-model-${tier.id}`, text: "Primary Model" }),
+          modelInput,
+        ]),
+        el("div", { className: "field" }, [
+          el("label", { for: `bifrost-tier-fallbacks-${tier.id}`, text: "Fallback Models (comma separated)" }),
+          fallbackInput,
+        ]),
+        el("div", { className: "bf-chain-preview" }, chainNodes),
+        el("div", { className: "bf-tier-footer" }, [
           el("label", { className: "checkbox-inline" }, [enabledInput, el("span", { text: "Enabled" })]),
-          saveBtn,
+          el("div", { className: "tier-row" }, [
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                disabled: !canManage,
+                onClick: () => testBifrostTier(tier.id),
+              },
+              [el("span", { text: "Test" })],
+            ),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                disabled: !canManage,
+                onClick: () => saveBifrostTier(tier.id),
+              },
+              [el("span", { text: "Save Tier" })],
+            ),
+          ]),
         ]),
       ]),
     );
   }
 
-  // ---- Models catalog ----
+  // ---- Playground target dropdown ----
+  if (playTargetEl) {
+    const prevVal = playTargetEl.value;
+    clearNode(playTargetEl);
+    for (const t of tiers) {
+      playTargetEl.appendChild(el("option", { value: `tier:${t.id}` }, [`Tier: ${t.name} (${t.model_binding})`]));
+    }
+    for (const p of activeProviders) {
+      playTargetEl.appendChild(el("option", { value: `provider:${p.id}` }, [`Provider: ${p.name || p.id}`]));
+    }
+    if (prevVal && [...playTargetEl.options].some((o) => o.value === prevVal)) {
+      playTargetEl.value = prevVal;
+    }
+  }
+  renderPlaygroundResultBox();
+
+  // ---- Quick tier health cards ----
+  let testedCount = 0;
+  let okCount = 0;
+  let runningCount = 0;
+  for (const tier of tiers) {
+    const entry = state.bifrostTest[tier.id] || {};
+    const result = entry.result || null;
+    if (result) {
+      testedCount += 1;
+      if (result.ok) okCount += 1;
+    }
+    if (entry.loading) runningCount += 1;
+    const resultChildren = [];
+    if (entry.loading) {
+      resultChildren.push(
+        el("div", { className: "bifrost-test-result" }, [
+          el("span", { text: `Testing ${tier.model_binding} ...` }),
+        ]),
+      );
+    } else if (entry.error) {
+      resultChildren.push(
+        el("div", { className: "bifrost-test-result is-fail" }, [
+          el("span", { className: "mono", text: `Request failed: ${entry.error.error || "error"}` }),
+        ]),
+      );
+    } else if (result) {
+      const cls = result.ok ? "is-ok" : result.rate_limited ? "is-warn" : "is-fail";
+      const lines = [
+        el("span", {
+          className: "mono tabular",
+          text: `HTTP ${result.status ?? "ERR"} · ${result.latency_ms} ms · ${result.model || tier.model_binding}${result.fallback_used ? " (fallback)" : ""}`,
+        }),
+      ];
+      if (result.ok) {
+        lines.push(el("span", { className: "mono", text: `reply: ${result.reply || "(empty)"}` }));
+      } else {
+        lines.push(
+          el("span", {
+            className: "mono",
+            text: `${result.rate_limited ? "RATE LIMITED (429)" : result.error_code || "error"}: ${result.error || "failed"}`,
+          }),
+        );
+      }
+      resultChildren.push(el("div", { className: `bifrost-test-result ${cls}` }, lines));
+    } else {
+      resultChildren.push(
+        el("div", { className: "bifrost-test-result" }, [
+          el("span", { className: "muted", text: "Not tested yet." }),
+        ]),
+      );
+    }
+
+    testGrid.appendChild(
+      el("article", { className: "bifrost-test-card" }, [
+        el("div", { className: "plugin-head" }, [
+          el("div", {}, [
+            el("div", { className: "plugin-name", text: tier.name }),
+            el("div", { className: "muted mono", text: `${tier.provider_id || "bifrost"} → ${tier.model_binding}` }),
+          ]),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              disabled: !canManage || Boolean(entry.loading),
+              onClick: () => testBifrostTier(tier.id),
+            },
+            [el("span", { text: entry.loading ? "..." : "Ping" })],
+          ),
+        ]),
+        ...resultChildren,
+      ]),
+    );
+  }
+  testBadge.className = `badge ${runningCount > 0 ? "badge-amber" : testedCount > 0 ? (okCount === testedCount ? "badge-success" : "badge-danger") : "badge-muted"}`;
+  testBadge.textContent =
+    runningCount > 0 ? `Running ${runningCount}...` : testedCount > 0 ? `${okCount}/${testedCount} ok` : "Idle";
+
+  // ---- Unified Model Catalog (Langdock-style) ----
   const modelsState = state.bifrostModels;
+  const sources = ["all", ...new Set(allCatalogEntries.map((e) => e.source))];
+  if (!sources.includes(state.bifrostCatalogFilter)) state.bifrostCatalogFilter = "all";
+  for (const src of sources.slice(0, 10)) {
+    catalogFilters.appendChild(
+      el(
+        "button",
+        {
+          type: "button",
+          className: `chip ${state.bifrostCatalogFilter === src ? "is-active" : ""}`,
+          onClick: () => {
+            state.bifrostCatalogFilter = src;
+            renderBifrost();
+          },
+        },
+        [el("span", { text: src === "all" ? "All Models" : src })],
+      ),
+    );
+  }
+
+  const query = state.bifrostCatalogSearch.trim().toLowerCase();
+  const filteredModels = allCatalogEntries.filter((entry) => {
+    if (state.bifrostCatalogFilter !== "all" && entry.source !== state.bifrostCatalogFilter) return false;
+    if (!query) return true;
+    return entry.id.toLowerCase().includes(query) || entry.source.toLowerCase().includes(query);
+  });
+
   if (state.bifrostModelsLoading) {
     modelsBadge.className = "badge badge-amber";
     modelsBadge.textContent = "Loading...";
-  } else if (modelsState) {
-    modelsBadge.className = `badge ${modelsState.ok ? "badge-success" : "badge-danger"}`;
-    modelsBadge.textContent = modelsState.ok ? `${modelsState.models?.length || 0} Models` : "Error";
   } else {
-    modelsBadge.className = "badge badge-muted";
-    modelsBadge.textContent = "Not loaded";
+    modelsBadge.className = `badge ${filteredModels.length > 0 ? "badge-success" : "badge-muted"}`;
+    modelsBadge.textContent = `${filteredModels.length} Models`;
   }
 
   if (modelsState?.key_statuses?.length) {
@@ -1621,57 +1997,55 @@ function renderBifrost() {
       const ok = ks.status === "success" || ks.status === "ok" || ks.status === "healthy";
       keyStatusesEl.appendChild(
         el("span", { className: `badge ${ok ? "badge-success" : "badge-danger"}` }, [
-          el("span", { text: `key_status: ${ks.status || "unknown"}` }),
+          el("span", { text: `key: ${ks.status || "unknown"}` }),
           ks.provider ? el("span", { className: "mono", text: `(${ks.provider})` }) : null,
         ]),
       );
     }
   }
 
-  if (state.bifrostModelsLoading && !modelsState) {
-    modelsContainer.appendChild(el("div", { className: "empty-state" }, [el("span", { text: "Loading model catalog..." })]));
-  } else if (!modelsState) {
-    modelsContainer.appendChild(
-      el("div", { className: "empty-state" }, [
-        el("strong", { text: "Model catalog not loaded yet" }),
-        el("span", { text: "Click Refresh Catalog to query GET /v1/models with the stored virtual key." }),
-      ]),
-    );
-  } else if (!modelsState.configured) {
-    modelsContainer.appendChild(
-      el("div", { className: "empty-state" }, [
-        el("strong", { text: "Bifrost base URL is not configured" }),
-        el("span", { text: "Set a base URL (for example http://127.0.0.1:8080) before loading models." }),
-      ]),
-    );
-  } else if (!modelsState.ok) {
+  if (modelsState && !modelsState.ok && modelsState.configured) {
     modelsContainer.appendChild(
       el("div", { className: "alert alert-danger" }, [
         el("div", {
-          text: `Model catalog request failed: ${modelsState.error || "error"}${modelsState.status ? ` · HTTP ${modelsState.status}` : ""}${modelsState.status === 401 ? " — check the virtual key in Key Management." : ""}`,
+          text: `Live gateway /v1/models failed: ${modelsState.error || "error"}${modelsState.status ? ` · HTTP ${modelsState.status}` : ""}`,
         }),
       ]),
     );
-  } else if ((modelsState.models || []).length === 0) {
+  }
+
+  if (filteredModels.length === 0) {
     modelsContainer.appendChild(
       el("div", { className: "empty-state" }, [
-        el("strong", { text: "Upstream returned no models" }),
-        el("span", { text: "The /v1/models response contained an empty model list." }),
+        el("strong", { text: "No matching models" }),
+        el("span", { text: "Click Refresh Live Catalog or add a provider above." }),
       ]),
     );
   } else {
     const tbody = el("tbody");
-    for (const model of modelsState.models) {
+    for (const model of filteredModels.slice(0, 80)) {
       tbody.appendChild(
         el("tr", {}, [
           el("td", { dataset: { label: "Model ID" }, className: "mono", text: model.id }),
-          el("td", { dataset: { label: "Owned By" }, className: "mono", text: model.owned_by || "--" }),
-          el("td", { dataset: { label: "Provider" }, className: "mono", text: model.provider || "--" }),
-          el("td", {
-            dataset: { label: "Created" },
-            className: "mono tabular",
-            text: model.created ? new Date(model.created * 1000).toISOString().slice(0, 10) : "--",
-          }),
+          el("td", { dataset: { label: "Source" } }, [
+            el("span", { className: "badge badge-muted mono", text: model.source }),
+          ]),
+          el("td", { dataset: { label: "Assign Tier" } }, [
+            el("div", { className: "tier-row" }, [
+              ...["crust", "mantle", "core"].map((tid) =>
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-secondary btn-xs",
+                    disabled: !canManage,
+                    onClick: () => quickAssignModelToTier(tid, model.id, model.source),
+                  },
+                  [el("span", { text: `-> ${tid[0].toUpperCase()}${tid.slice(1)}` })],
+                ),
+              ),
+            ]),
+          ]),
         ]),
       );
     }
@@ -1681,9 +2055,8 @@ function renderBifrost() {
           el("thead", {}, [
             el("tr", {}, [
               el("th", { text: "Model ID" }),
-              el("th", { text: "Owned By" }),
-              el("th", { text: "Provider" }),
-              el("th", { text: "Created" }),
+              el("th", { text: "Source Provider" }),
+              el("th", { text: "Quick Assign" }),
             ]),
           ]),
           tbody,
@@ -2019,16 +2392,25 @@ async function fetchBifrostProviderModels(providerId) {
 
 async function saveBifrostTier(tierId) {
   if (!canWriteAi()) return;
+  const providerSelect = $(`bifrost-tier-provider-${tierId}`);
   const modelInput = $(`bifrost-tier-model-${tierId}`);
+  const fallbackInput = $(`bifrost-tier-fallbacks-${tierId}`);
   const enabledInput = $(`bifrost-tier-enabled-${tierId}`);
   const modelBinding = modelInput ? modelInput.value.trim() : "";
   if (!modelBinding) {
-    showToast("Model / alias binding cannot be empty", "danger");
+    showToast("Primary model cannot be empty", "danger");
     return;
   }
+  const body = {
+    model_binding: modelBinding,
+    enabled: enabledInput ? enabledInput.checked : true,
+  };
+  if (providerSelect) body.provider_id = providerSelect.value;
+  if (fallbackInput) body.fallback_models = fallbackInput.value.trim();
+
   const res = await apiFetch(`/v1/ops/ai/tiers/${encodeURIComponent(tierId)}`, {
     method: "PUT",
-    body: { model_binding: modelBinding, enabled: enabledInput ? enabledInput.checked : true },
+    body,
   });
   if (res.status === 403) {
     state.aiDenied = true;
@@ -2039,7 +2421,10 @@ async function saveBifrostTier(tierId) {
     showToast(`Tier update failed (${res.status}): ${res.data?.error || "error"}`, "danger");
     return;
   }
-  showToast(`${res.data.tier.name} → ${res.data.tier.model_binding} (${res.data.tier.enabled ? "enabled" : "disabled"})`, "success");
+  showToast(
+    `${res.data.tier.name} -> ${res.data.tier.model_binding} (${res.data.tier.fallback_models?.length || 0} fallback)`,
+    "success",
+  );
   await refreshAll();
 }
 
@@ -2826,11 +3211,32 @@ function bindEvents() {
   });
   $("btn-ai-provider-check").addEventListener("click", () => checkAiProviderHealth());
 
+  // Secret reveal eye toggles
+  for (const btn of document.querySelectorAll(".btn-reveal[data-reveal-target]")) {
+    btn.addEventListener("click", () => {
+      const target = $(btn.dataset.revealTarget);
+      if (!target) return;
+      const show = target.type === "password";
+      target.type = show ? "text" : "password";
+      btn.setAttribute("aria-pressed", String(show));
+      btn.setAttribute("aria-label", show ? "Hide secret" : "Show secret");
+      btn.classList.toggle("is-revealed", show);
+    });
+  }
+
   // Bifrost AI gateway controls
   $("btn-bifrost-overview-refresh").addEventListener("click", () => refreshBifrostOverview(true));
   $("btn-bifrost-health").addEventListener("click", () => loadBifrostHealth());
   $("btn-bifrost-test-all").addEventListener("click", () => testAllBifrostTiers());
   $("btn-bifrost-models-refresh").addEventListener("click", () => loadBifrostModels());
+  $("form-bifrost-playground")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await runPlaygroundTest();
+  });
+  $("bifrost-catalog-search")?.addEventListener("input", () => {
+    state.bifrostCatalogSearch = $("bifrost-catalog-search").value;
+    renderBifrost();
+  });
   $("form-bifrost-key").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     await saveBifrostVirtualKey();

@@ -32,7 +32,7 @@ export const SECURITY_HEADERS = Object.freeze({
 });
 
 export const UI_CONTENT_SECURITY_POLICY =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /** Strips port/brackets, lowercases, drops a trailing dot. Never trusts X-Forwarded-Host. */
 export function normalizeHost(rawHost) {

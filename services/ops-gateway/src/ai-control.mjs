@@ -20,6 +20,140 @@ import { nowIso } from "./store.mjs";
 
 export const AI_TIER_IDS = Object.freeze(["crust", "mantle", "core"]);
 export const AI_PROVIDER_KINDS = Object.freeze(["bifrost", "openai-compatible", "custom"]);
+export const AI_PROVIDER_PRESETS = Object.freeze([
+  Object.freeze({
+    id: "bifrost",
+    code: "BF",
+    name: "Bifrost Gateway",
+    kind: "bifrost",
+    base_url: "http://127.0.0.1:8080",
+    models: Object.freeze(["quant-crust", "quant-mantle", "quant-core"]),
+    upstream_provider: "quanty",
+    upstream_base_url: "https://ai.quantrinity.in",
+    upstream_chat_path: "/v1/chat/completions",
+    key_label: "Virtual Key (x-bf-vk)",
+  }),
+  Object.freeze({
+    id: "openai",
+    code: "OA",
+    name: "OpenAI",
+    kind: "openai-compatible",
+    base_url: "https://api.openai.com/v1",
+    models: Object.freeze(["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "o4-mini"]),
+    upstream_provider: "openai",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "OpenAI API Key (sk-...)",
+  }),
+  Object.freeze({
+    id: "gemini",
+    code: "GM",
+    name: "Google Gemini",
+    kind: "openai-compatible",
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+    models: Object.freeze(["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]),
+    upstream_provider: "gemini",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "Gemini API Key (AIza...)",
+  }),
+  Object.freeze({
+    id: "anthropic",
+    code: "AN",
+    name: "Anthropic",
+    kind: "custom",
+    base_url: "https://api.anthropic.com/v1",
+    models: Object.freeze(["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"]),
+    upstream_provider: "anthropic",
+    upstream_base_url: "",
+    upstream_chat_path: "/messages",
+    key_label: "Anthropic API Key (sk-ant-...)",
+  }),
+  Object.freeze({
+    id: "deepseek",
+    code: "DS",
+    name: "DeepSeek",
+    kind: "openai-compatible",
+    base_url: "https://api.deepseek.com/v1",
+    models: Object.freeze(["deepseek-chat", "deepseek-reasoner"]),
+    upstream_provider: "deepseek",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "DeepSeek API Key (sk-...)",
+  }),
+  Object.freeze({
+    id: "openrouter",
+    code: "OR",
+    name: "OpenRouter",
+    kind: "openai-compatible",
+    base_url: "https://openrouter.ai/api/v1",
+    models: Object.freeze(["deepseek/deepseek-chat-v3-0324", "google/gemini-2.5-flash", "anthropic/claude-sonnet-4"]),
+    upstream_provider: "openrouter",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "OpenRouter Key (sk-or-...)",
+  }),
+  Object.freeze({
+    id: "groq",
+    code: "GQ",
+    name: "Groq",
+    kind: "openai-compatible",
+    base_url: "https://api.groq.com/openai/v1",
+    models: Object.freeze(["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]),
+    upstream_provider: "groq",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "Groq API Key (gsk_...)",
+  }),
+  Object.freeze({
+    id: "xai",
+    code: "XA",
+    name: "xAI",
+    kind: "openai-compatible",
+    base_url: "https://api.x.ai/v1",
+    models: Object.freeze(["grok-3-mini", "grok-3"]),
+    upstream_provider: "xai",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "xAI API Key (xai-...)",
+  }),
+  Object.freeze({
+    id: "together",
+    code: "TG",
+    name: "Together AI",
+    kind: "openai-compatible",
+    base_url: "https://api.together.xyz/v1",
+    models: Object.freeze(["meta-llama/Llama-4-Scout-17B-16E-Instruct", "deepseek-ai/DeepSeek-V3"]),
+    upstream_provider: "together",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "Together API Key",
+  }),
+  Object.freeze({
+    id: "fireworks",
+    code: "FW",
+    name: "Fireworks AI",
+    kind: "openai-compatible",
+    base_url: "https://api.fireworks.ai/inference/v1",
+    models: Object.freeze(["accounts/fireworks/models/deepseek-v3", "accounts/fireworks/models/llama4-scout-instruct-basic"]),
+    upstream_provider: "fireworks",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "Fireworks API Key",
+  }),
+  Object.freeze({
+    id: "custom",
+    code: "CU",
+    name: "Custom OpenAI-Compatible",
+    kind: "openai-compatible",
+    base_url: "",
+    models: Object.freeze([]),
+    upstream_provider: "",
+    upstream_base_url: "",
+    upstream_chat_path: "",
+    key_label: "API Key",
+  }),
+]);
 const ENCRYPTED_PREFIX = "enc:v1:";
 const BLOCKED_HOSTS = new Set([
   "metadata.google.internal",
@@ -217,6 +351,8 @@ function tierView(row) {
     summary: row.summary,
     capability: row.capability,
     model_binding: row.model_binding,
+    provider_id: row.provider_id || "",
+    fallback_models: parseModels(row.fallback_models),
     enabled: Boolean(row.enabled),
     premium: Boolean(row.premium),
     sort: row.sort,
@@ -340,7 +476,7 @@ export function createAiControlRepo(db, options = {}) {
   const listTiersStmt = db.prepare("SELECT * FROM ai_tiers ORDER BY sort ASC, id ASC");
   const getTierStmt = db.prepare("SELECT * FROM ai_tiers WHERE id = ?");
   const updateTierStmt = db.prepare(
-    "UPDATE ai_tiers SET summary = ?, enabled = ?, model_binding = ?, updated_at = ? WHERE id = ?",
+    "UPDATE ai_tiers SET summary = ?, enabled = ?, model_binding = ?, provider_id = ?, fallback_models = ?, updated_at = ? WHERE id = ?",
   );
 
   const listProvidersStmt = db.prepare(`
@@ -410,7 +546,13 @@ export function createAiControlRepo(db, options = {}) {
     const row = getTierStmt.get(id);
     if (!row) throw notFound("tier_not_found");
 
-    let { summary, enabled, model_binding: modelBinding } = row;
+    let {
+      summary,
+      enabled,
+      model_binding: modelBinding,
+      provider_id: providerId = "",
+      fallback_models: fallbackModelsRaw = "[]",
+    } = row;
     let touched = false;
 
     if (patch.summary !== undefined) {
@@ -436,9 +578,31 @@ export function createAiControlRepo(db, options = {}) {
       modelBinding = patch.model_binding.trim();
       touched = true;
     }
+    if (patch.provider_id !== undefined) {
+      if (typeof patch.provider_id !== "string") throw invalid("provider_id");
+      const trimmed = patch.provider_id.trim();
+      if (trimmed.length > 0) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(trimmed) || !getProviderStmt.get(trimmed)) {
+          throw invalid("provider_id");
+        }
+      }
+      providerId = trimmed;
+      touched = true;
+    }
+    if (patch.fallback_models !== undefined) {
+      let normalized;
+      try {
+        normalized = normalizeModels(patch.fallback_models);
+      } catch {
+        throw invalid("fallback_models");
+      }
+      if (normalized.length > 10) throw invalid("fallback_models");
+      fallbackModelsRaw = JSON.stringify(normalized);
+      touched = true;
+    }
     if (!touched) throw Object.assign(new Error("no_updatable_fields"), { status: 400 });
 
-    updateTierStmt.run(summary, enabled, modelBinding, nowIso(), id);
+    updateTierStmt.run(summary, enabled, modelBinding, providerId || "", fallbackModelsRaw || "[]", nowIso(), id);
     return tierView(getTierStmt.get(id));
   }
 
@@ -750,12 +914,25 @@ export function createBifrostService(repo, options = {}) {
     return repo.getProviderRuntime(id);
   }
 
-  function authHeaders(kind, apiKey, extra = {}) {
-    const headers = { accept: "application/json", ...extra };
+  function isAnthropicBase(baseUrl) {
+    return typeof baseUrl === "string" && baseUrl.toLowerCase().includes("api.anthropic.com");
+  }
+
+  function authHeaders(kind, apiKey, extra = {}, baseUrl = "") {
+    const headers = {
+      accept: "application/json",
+      "user-agent": "QuantAdmin/1.0 (+https://admin.quantrinity.in)",
+      ...extra,
+    };
     if (apiKey) {
-      headers.authorization = `Bearer ${apiKey}`;
-      if (kind === "bifrost") headers["x-bf-vk"] = apiKey;
-      else if (kind === undefined) headers["x-bf-vk"] = apiKey;
+      if (isAnthropicBase(baseUrl)) {
+        headers["x-api-key"] = apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+      } else {
+        headers.authorization = `Bearer ${apiKey}`;
+        if (kind === "bifrost") headers["x-bf-vk"] = apiKey;
+        else if (kind === undefined) headers["x-bf-vk"] = apiKey;
+      }
     }
     return headers;
   }
@@ -859,14 +1036,14 @@ export function createBifrostService(repo, options = {}) {
     const path =
       provider.kind === "bifrost"
         ? "/v1/models"
-        : base.endsWith("/v1")
+        : base.endsWith("/v1") || base.endsWith("/openai")
           ? "/models"
           : "/v1/models";
     const started = Date.now();
     try {
       const response = await fetchImpl(`${base}${path}`, {
         method: "GET",
-        headers: authHeaders(provider.kind, provider.api_key),
+        headers: authHeaders(provider.kind, provider.api_key, {}, base),
         signal: AbortSignal.timeout(6000),
         redirect: "error",
       });
@@ -937,40 +1114,36 @@ export function createBifrostService(repo, options = {}) {
     }
   }
 
-  async function testCall(tierInput, { timeoutMs = 10000 } = {}) {
-    const tierId = typeof tierInput === "string" ? tierInput.trim().toLowerCase() : "";
-    if (!AI_TIER_IDS.includes(tierId)) throw invalid("tier");
-    const tier = repo.getTier(tierId);
-    const model = tier?.model_binding || `quant-${tierId}`;
-    const provider = runtime("bifrost");
-    if (!provider) throw notFound("provider_not_found");
-    if (!provider.base_url) {
-      return {
-        ok: false,
-        configured: false,
-        tier: tierId,
-        model,
-        status: null,
-        latency_ms: 0,
-        reply: null,
-        error: "not_configured",
-        error_code: "not_configured",
-        rate_limited: false,
-        retry_after: null,
-      };
+  function resolveChatEndpoint(provider) {
+    const base = provider.base_url.replace(/\/+$/, "");
+    if (isAnthropicBase(base)) {
+      const path = base.endsWith("/v1") ? "/messages" : "/v1/messages";
+      return { url: `${base}${path}`, anthropic: true, base };
     }
-    const started = Date.now();
-    try {
-      const response = await fetchImpl(`${provider.base_url.replace(/\/+$/, "")}/v1/chat/completions`, {
-        method: "POST",
-        headers: authHeaders("bifrost", provider.api_key, { "content-type": "application/json" }),
-        body: JSON.stringify({
+    if (provider.kind === "bifrost") {
+      return { url: `${base}/v1/chat/completions`, anthropic: false, base };
+    }
+    const path = base.endsWith("/v1") || base.endsWith("/openai") ? "/chat/completions" : "/v1/chat/completions";
+    return { url: `${base}${path}`, anthropic: false, base };
+  }
+
+  async function invokeSingleModel({ provider, model, prompt, maxTokens, timeoutMs }) {
+    const endpoint = resolveChatEndpoint(provider);
+    const payload = endpoint.anthropic
+      ? { model, max_tokens: maxTokens, messages: [{ role: "user", content: prompt }] }
+      : {
           model,
-          messages: [{ role: "user", content: "Reply: ok" }],
-          max_tokens: 16,
+          messages: [{ role: "user", content: prompt }],
+          max_tokens: maxTokens,
           temperature: 0,
           stream: false,
-        }),
+        };
+    const started = Date.now();
+    try {
+      const response = await fetchImpl(endpoint.url, {
+        method: "POST",
+        headers: authHeaders(provider.kind, provider.api_key, { "content-type": "application/json" }, endpoint.base),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
         redirect: "error",
       });
@@ -980,7 +1153,7 @@ export function createBifrostService(repo, options = {}) {
         return {
           ok: false,
           configured: true,
-          tier: tierId,
+          provider_id: provider.id,
           model,
           status: response.status,
           latency_ms: latency,
@@ -1000,18 +1173,37 @@ export function createBifrostService(repo, options = {}) {
           provider_header: response.headers.get("x-bf-provider") || null,
         };
       }
-      const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
-      let reply = choice?.message?.content ?? choice?.text ?? "";
-      if (Array.isArray(reply)) {
-        reply = reply
-          .map((part) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+      let reply = "";
+      if (endpoint.anthropic && Array.isArray(data?.content)) {
+        reply = data.content
+          .map((part) => (typeof part?.text === "string" ? part.text : ""))
           .join("");
+      } else {
+        const choice = Array.isArray(data?.choices) ? data.choices[0] : null;
+        reply = choice?.message?.content ?? choice?.text ?? "";
+        if (Array.isArray(reply)) {
+          reply = reply
+            .map((part) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+            .join("");
+        }
       }
-      reply = sanitizeText(reply, provider.api_key, 500);
+      reply = sanitizeText(reply, provider.api_key, 1200);
+      const usageRaw = data?.usage;
+      const usage =
+        usageRaw && typeof usageRaw === "object"
+          ? {
+              prompt_tokens: Number(usageRaw.prompt_tokens ?? usageRaw.input_tokens) || 0,
+              completion_tokens: Number(usageRaw.completion_tokens ?? usageRaw.output_tokens) || 0,
+              total_tokens:
+                Number(usageRaw.total_tokens) ||
+                (Number(usageRaw.prompt_tokens ?? usageRaw.input_tokens) || 0) +
+                  (Number(usageRaw.completion_tokens ?? usageRaw.output_tokens) || 0),
+            }
+          : null;
       return {
         ok: true,
         configured: true,
-        tier: tierId,
+        provider_id: provider.id,
         model: typeof data?.model === "string" ? data.model : model,
         status: response.status,
         latency_ms: latency,
@@ -1022,21 +1214,14 @@ export function createBifrostService(repo, options = {}) {
         retry_after: null,
         resolved_model: response.headers.get("x-bf-resolved-model") || null,
         provider_header: response.headers.get("x-bf-provider") || null,
-        usage:
-          data?.usage && typeof data.usage === "object"
-            ? {
-                prompt_tokens: Number(data.usage.prompt_tokens) || 0,
-                completion_tokens: Number(data.usage.completion_tokens) || 0,
-                total_tokens: Number(data.usage.total_tokens) || 0,
-              }
-            : null,
+        usage,
       };
     } catch (error) {
       const latency = Date.now() - started;
       return {
         ok: false,
         configured: true,
-        tier: tierId,
+        provider_id: provider.id,
         model,
         status: null,
         latency_ms: latency,
@@ -1047,6 +1232,117 @@ export function createBifrostService(repo, options = {}) {
         retry_after: null,
       };
     }
+  }
+
+  function isRetryableFailure(res) {
+    if (!res || res.ok) return false;
+    if (res.rate_limited || res.status === 429) return true;
+    if (typeof res.status === "number" && res.status >= 500) return true;
+    if (res.status === null && (res.error_code === "timeout" || res.error_code === "network_error")) return true;
+    return false;
+  }
+
+  async function testCall(input, { timeoutMs = 12000 } = {}) {
+    const opts = typeof input === "string" ? { tier: input } : input && typeof input === "object" ? input : {};
+    const hasTier = typeof opts.tier === "string" && opts.tier.trim().length > 0;
+    let tierId = null;
+    let tier = null;
+    if (hasTier) {
+      tierId = opts.tier.trim().toLowerCase();
+      if (!AI_TIER_IDS.includes(tierId)) throw invalid("tier");
+      tier = repo.getTier(tierId);
+    }
+
+    const explicitProviderId =
+      typeof opts.provider_id === "string" && opts.provider_id.trim().length > 0 ? opts.provider_id.trim() : "";
+    const providerId = explicitProviderId || tier?.provider_id || "bifrost";
+    const provider = runtime(providerId);
+    if (!provider) throw notFound("provider_not_found");
+
+    const explicitModel = typeof opts.model === "string" && opts.model.trim().length > 0 ? opts.model.trim() : "";
+    if (explicitModel.length > 256) throw invalid("model");
+    const primaryModel =
+      explicitModel || tier?.model_binding || (tierId ? `quant-${tierId}` : provider.models?.[0] || "");
+    if (!primaryModel) throw invalid("model");
+
+    let prompt = "Reply: ok";
+    let isDefaultPrompt = true;
+    if (opts.prompt !== undefined && opts.prompt !== null) {
+      if (typeof opts.prompt !== "string") throw invalid("prompt");
+      const trimmedPrompt = opts.prompt.trim();
+      if (trimmedPrompt.length > 0) {
+        if (trimmedPrompt.length > 2000) throw invalid("prompt");
+        prompt = trimmedPrompt;
+        isDefaultPrompt = prompt === "Reply: ok";
+      }
+    }
+
+    let maxTokens = isDefaultPrompt ? 16 : 256;
+    if (opts.max_tokens !== undefined && opts.max_tokens !== null && opts.max_tokens !== "") {
+      const parsedMax = Number(opts.max_tokens);
+      if (!Number.isFinite(parsedMax) || parsedMax < 1 || parsedMax > 1024) throw invalid("max_tokens");
+      maxTokens = Math.round(parsedMax);
+    }
+
+    if (!provider.base_url) {
+      return {
+        ok: false,
+        configured: false,
+        tier: tierId,
+        provider_id: providerId,
+        model: primaryModel,
+        prompt_used: prompt,
+        fallback_used: false,
+        attempts: [],
+        status: null,
+        latency_ms: 0,
+        reply: null,
+        error: "not_configured",
+        error_code: "not_configured",
+        rate_limited: false,
+        retry_after: null,
+      };
+    }
+
+    const candidates = [primaryModel];
+    if (tier && opts.try_fallbacks !== false && !explicitModel && Array.isArray(tier.fallback_models)) {
+      for (const fb of tier.fallback_models) {
+        if (fb && !candidates.includes(fb)) candidates.push(fb);
+      }
+    }
+
+    const attempts = [];
+    let finalResult = null;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidateModel = candidates[i];
+      const result = await invokeSingleModel({
+        provider,
+        model: candidateModel,
+        prompt,
+        maxTokens,
+        timeoutMs,
+      });
+      attempts.push({
+        model: candidateModel,
+        provider_id: provider.id,
+        status: result.status,
+        ok: result.ok,
+        latency_ms: result.latency_ms,
+        error: result.error,
+        error_code: result.error_code,
+        rate_limited: result.rate_limited,
+      });
+      finalResult = result;
+      if (result.ok || !isRetryableFailure(result)) break;
+    }
+
+    return {
+      ...finalResult,
+      tier: tierId,
+      prompt_used: prompt,
+      fallback_used: Boolean(finalResult?.ok && attempts.length > 1),
+      attempts,
+    };
   }
 
   function overview() {

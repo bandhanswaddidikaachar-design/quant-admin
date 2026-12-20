@@ -66,15 +66,17 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE TABLE IF NOT EXISTS ai_tiers (
-  id            TEXT PRIMARY KEY,
-  name          TEXT NOT NULL,
-  summary       TEXT NOT NULL,
-  capability    TEXT NOT NULL,
-  model_binding TEXT NOT NULL,
-  enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
-  premium       INTEGER NOT NULL DEFAULT 0 CHECK (premium IN (0,1)),
-  sort          INTEGER NOT NULL DEFAULT 0,
-  updated_at    TEXT NOT NULL
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  summary         TEXT NOT NULL,
+  capability      TEXT NOT NULL,
+  model_binding   TEXT NOT NULL,
+  provider_id     TEXT NOT NULL DEFAULT '',
+  fallback_models TEXT NOT NULL DEFAULT '[]',
+  enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+  premium         INTEGER NOT NULL DEFAULT 0 CHECK (premium IN (0,1)),
+  sort            INTEGER NOT NULL DEFAULT 0,
+  updated_at      TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS ai_providers (
@@ -119,11 +121,25 @@ const AI_PROVIDER_MIGRATIONS = [
   ["api_key_last4", "TEXT NOT NULL DEFAULT ''"],
 ];
 
+const AI_TIER_MIGRATIONS = [
+  ["provider_id", "TEXT NOT NULL DEFAULT ''"],
+  ["fallback_models", "TEXT NOT NULL DEFAULT '[]'"],
+];
+
 function migrateAiProviders(db) {
   const columns = new Set(db.prepare("PRAGMA table_info(ai_providers)").all().map((row) => row.name));
   for (const [name, definition] of AI_PROVIDER_MIGRATIONS) {
     if (!columns.has(name)) {
       db.exec(`ALTER TABLE ai_providers ADD COLUMN ${name} ${definition}`);
+    }
+  }
+}
+
+function migrateAiTiers(db) {
+  const columns = new Set(db.prepare("PRAGMA table_info(ai_tiers)").all().map((row) => row.name));
+  for (const [name, definition] of AI_TIER_MIGRATIONS) {
+    if (!columns.has(name)) {
+      db.exec(`ALTER TABLE ai_tiers ADD COLUMN ${name} ${definition}`);
     }
   }
 }
@@ -139,6 +155,7 @@ export function openStore(dbPath) {
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
   migrateAiProviders(db);
+  migrateAiTiers(db);
   return db;
 }
 

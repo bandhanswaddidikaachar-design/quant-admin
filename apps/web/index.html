@@ -6,7 +6,7 @@
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="dark" />
-    <title>QuantAdmin — Zero-Trust Operations Console</title>
+    <title>QuantAdmin — Operations &amp; AI Control Plane</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/styles.css" />
     <script type="module" src="/app.mjs"></script>
@@ -14,7 +14,7 @@
   <body>
     <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- Zero-Trust Staff Session Gate -->
+    <!-- Staff Session Gate -->
     <main id="auth-gate" class="auth-gate" hidden>
       <section class="auth-card" aria-labelledby="auth-title">
         <div class="auth-brand">
@@ -27,24 +27,23 @@
           <div>
             <div class="brand-row">
               <span class="brand-name">QuantAdmin</span>
-              <span class="badge badge-amber">OPS PLANE</span>
+              <span class="badge badge-info">OPS</span>
             </div>
             <p class="auth-host mono" id="auth-host-label">admin.quantrinity.in</p>
           </div>
         </div>
 
-        <h1 id="auth-title" class="auth-title">Zero-Trust Staff Authentication</h1>
+        <h1 id="auth-title" class="auth-title">Sign in to QuantAdmin</h1>
         <p class="auth-subtitle">
-          Host-isolated operations control plane (ADR-020). Sessions are bound to
-          <code class="mono">__Host-quant.admin</code>, enforce 5-role RBAC, and invalidate in 0ms on offboard.
+          Operations control plane for AI gateways, routing tiers, team access, and audit verification.
         </p>
 
-        <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <div class="auth-tabs" role="tablist" aria-label="Sign in method">
           <button type="button" role="tab" id="tab-mint" class="auth-tab is-active" aria-selected="true" data-auth-mode="mint">
-            Mint Staff Session
+            Operator Sign In
           </button>
           <button type="button" role="tab" id="tab-bearer" class="auth-tab" aria-selected="false" data-auth-mode="bearer">
-            Attach Session Token
+            Session Token
           </button>
         </div>
 
@@ -53,21 +52,37 @@
         <form id="form-mint" class="auth-form" autocomplete="off">
           <div class="field">
             <label for="mint-operator-id">Operator ID</label>
-            <input id="mint-operator-id" name="operatorId" type="text" placeholder="e.g. op_super" required maxlength="128" />
+            <input id="mint-operator-id" name="operatorId" type="text" placeholder="op_super" required maxlength="128" />
           </div>
           <div class="field">
-            <label for="mint-secret">Ops Session Bootstrap Secret</label>
-            <input id="mint-secret" name="secret" type="password" placeholder="x-ops-session-secret" required autocomplete="off" />
+            <label for="mint-secret">Access Secret</label>
+            <div class="input-secret-wrap">
+              <input id="mint-secret" name="secret" type="password" placeholder="Enter operator access secret" required autocomplete="off" />
+              <button type="button" class="btn-reveal" data-reveal-target="mint-secret" aria-label="Show access secret" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
           </div>
           <button type="submit" class="btn btn-primary btn-block" id="btn-mint-submit">
-            Authenticate &amp; Enter Console
+            Sign in to Console
           </button>
         </form>
 
         <form id="form-bearer" class="auth-form" autocomplete="off" hidden>
           <div class="field">
-            <label for="bearer-token">Issued Staff Token</label>
-            <input id="bearer-token" name="token" type="password" placeholder="op_..." required autocomplete="off" />
+            <label for="bearer-token">Session Token</label>
+            <div class="input-secret-wrap">
+              <input id="bearer-token" name="token" type="password" placeholder="Paste issued session token" required autocomplete="off" />
+              <button type="button" class="btn-reveal" data-reveal-target="bearer-token" aria-label="Show session token" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
           </div>
           <button type="submit" class="btn btn-primary btn-block" id="btn-bearer-submit">
             Verify Session Token
@@ -75,9 +90,9 @@
         </form>
 
         <div class="auth-posture">
-          <span class="posture-item"><span class="dot dot-green"></span>X-Robots-Tag: noindex, nofollow</span>
-          <span class="posture-item"><span class="dot dot-green"></span>X-Frame-Options: DENY</span>
-          <span class="posture-item"><span class="dot dot-amber"></span>Consumer Hosts: 404</span>
+          <span class="posture-item"><span class="dot dot-green"></span>Encrypted Sessions</span>
+          <span class="posture-item"><span class="dot dot-green"></span>Role-Based Access</span>
+          <span class="posture-item"><span class="dot dot-amber"></span>Immutable Audit Trail</span>
         </div>
       </section>
     </main>
@@ -98,7 +113,7 @@
           <div class="rail-brand-text">
             <div class="brand-row">
               <span class="brand-name">QuantAdmin</span>
-              <span class="badge badge-amber">ADR-020</span>
+              <span class="badge badge-info">OPS</span>
             </div>
             <span class="rail-origin mono" id="rail-host">admin.quantrinity.in</span>
           </div>
@@ -168,7 +183,7 @@
               <circle cx="20" cy="7" r="1.5" />
               <circle cx="20" cy="17" r="1.5" />
             </svg>
-            <span>Bifrost</span>
+            <span>AI &amp; Bifrost</span>
             <span class="nav-count tabular" id="nav-count-bifrost">--</span>
           </button>
 
@@ -549,184 +564,233 @@
             <div id="ai-agent-container"></div>
           </section>
 
-          <!-- Bifrost AI Gateway: Overview & Health -->
-          <section id="section-bifrost-overview" class="panel" data-section="bifrost">
+          <!-- Bifrost AI Control Center: 1. Gateway Status & Virtual Key -->
+          <section id="section-bifrost-overview" class="panel bf-hero-panel" data-section="bifrost">
             <div class="panel-header">
               <div class="panel-title-wrap">
-                <h2 class="panel-title">Bifrost AI Gateway — Overview &amp; Health</h2>
+                <div class="bf-title-row">
+                  <h2 class="panel-title">Bifrost &amp; AI Control Center</h2>
+                  <span class="badge badge-muted" id="bifrost-overview-badge">--</span>
+                </div>
                 <p class="panel-sub">
-                  Internal gateway endpoint, virtual key status (masked last 4), live <code class="mono">/health</code>, provider upstream config and tier bindings.
+                  Manage every provider API key, assign live models to Crust, Mantle, and Core with ordered fallbacks, and test real responses.
                 </p>
               </div>
               <div class="panel-actions">
-                <span class="badge badge-muted" id="bifrost-overview-badge">--</span>
-                <button type="button" id="btn-bifrost-overview-refresh" class="btn btn-secondary btn-sm">Refresh Overview</button>
-                <button type="button" id="btn-bifrost-health" class="btn btn-primary btn-sm">Check Live Health</button>
+                <button type="button" id="btn-bifrost-overview-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+                <button type="button" id="btn-bifrost-health" class="btn btn-primary btn-sm">Check Health</button>
               </div>
             </div>
             <div id="bifrost-overview-card" class="bifrost-overview-grid"></div>
             <div id="bifrost-health-result" class="result-box" hidden></div>
-          </section>
 
-          <!-- Bifrost Virtual Key Management -->
-          <section id="section-bifrost-keys" class="panel" data-section="bifrost">
-            <div class="panel-header">
-              <div class="panel-title-wrap">
-                <h2 class="panel-title">Bifrost Virtual Key Management</h2>
-                <p class="panel-sub">
-                  Write-only virtual key (<code class="mono">x-bf-vk</code>) stored encrypted server-side. The raw key is never returned, logged or audited — only masked last 4 characters.
-                </p>
-              </div>
-              <span class="badge badge-muted" id="bifrost-key-badge">Not set</span>
-            </div>
-            <div id="bifrost-key-status" class="bifrost-overview-grid"></div>
-            <form id="form-bifrost-key" class="stack-form ai-provider-form" autocomplete="off">
-              <div class="field-row">
-                <div class="field">
-                  <label for="bifrost-key-input">Set / Rotate Virtual Key (write-only)</label>
-                  <input id="bifrost-key-input" name="api_key" type="password" placeholder="Paste new Bifrost virtual key" maxlength="1024" autocomplete="new-password" />
-                  <div class="field-hint">Stored encrypted at rest (AES-256-GCM). Leave blank and use the form below only when rotating.</div>
+            <div class="bf-key-inline-wrap">
+              <div class="bf-key-inline-head">
+                <div>
+                  <strong>Gateway Virtual Key</strong>
+                  <span class="muted">AES-256-GCM encrypted at rest · shown masked (last 4 only)</span>
                 </div>
+                <span class="badge badge-muted" id="bifrost-key-badge">Not set</span>
               </div>
-              <div class="inline-form-actions">
-                <button type="submit" id="btn-bifrost-key-save" class="btn btn-primary btn-sm">Save / Rotate Virtual Key</button>
-              </div>
-            </form>
-            <div id="bifrost-key-result" class="result-box" hidden></div>
-          </section>
-
-          <!-- Bifrost Test Console -->
-          <section id="section-bifrost-test" class="panel" data-section="bifrost">
-            <div class="panel-header">
-              <div class="panel-title-wrap">
-                <h2 class="panel-title">Bifrost Test Console</h2>
-                <p class="panel-sub">
-                  Send a tiny <code class="mono">"Reply: ok"</code> chat completion per tier (<code class="mono">quant-crust</code> / <code class="mono">quant-mantle</code> / <code class="mono">quant-core</code>) with timeout. Status, latency and errors (including 429) are shown honestly.
-                </p>
-              </div>
-              <div class="panel-actions">
-                <span class="badge badge-muted" id="bifrost-test-badge">Idle</span>
-                <button type="button" id="btn-bifrost-test-all" class="btn btn-secondary btn-sm">Test All Tiers</button>
-              </div>
+              <div id="bifrost-key-status" class="bf-key-meta-strip"></div>
+              <form id="form-bifrost-key" class="bf-key-form" autocomplete="off">
+                <div class="input-secret-wrap">
+                  <input id="bifrost-key-input" name="api_key" type="password" placeholder="Paste Bifrost virtual key to set or rotate" maxlength="1024" autocomplete="new-password" aria-label="Bifrost virtual key" />
+                  <button type="button" class="btn-reveal" data-reveal-target="bifrost-key-input" aria-label="Show virtual key" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  </button>
+                </div>
+                <button type="submit" id="btn-bifrost-key-save" class="btn btn-primary btn-sm">Save / Rotate Key</button>
+              </form>
+              <div id="bifrost-key-result" class="result-box" hidden></div>
             </div>
-            <div id="bifrost-test-grid" class="bifrost-test-grid"></div>
           </section>
 
-          <!-- Bifrost Providers / AI APIs -->
+          <!-- Bifrost AI Control Center: 2. Provider API Key Vault (Braintrust-style) -->
           <section id="section-bifrost-providers" class="panel" data-section="bifrost">
             <div class="panel-header">
               <div class="panel-title-wrap">
-                <h2 class="panel-title">AI APIs &amp; Providers</h2>
+                <h2 class="panel-title">AI Providers &amp; API Key Vault</h2>
                 <p class="panel-sub">
-                  Add, edit, activate or delete AI provider / API key entries. Kinds: <code class="mono">bifrost</code>, <code class="mono">openai-compatible</code>, <code class="mono">custom</code>. API keys are write-only and encrypted at rest.
+                  Connect OpenAI, Gemini, Anthropic, DeepSeek, OpenRouter, Groq, xAI, Bifrost, or any OpenAI-compatible endpoint. Keys are encrypted at rest and never exposed again.
                 </p>
               </div>
-              <span class="badge badge-muted" id="bifrost-provider-count">0 Providers</span>
+              <span class="badge badge-info" id="bifrost-provider-count">0 Providers</span>
             </div>
-            <div id="bifrost-providers-list" class="stack-list"></div>
+
+            <div class="bf-preset-bar" aria-label="Quick add provider presets">
+              <span class="bf-preset-label">Quick add:</span>
+              <div id="bifrost-preset-strip" class="bf-preset-strip"></div>
+            </div>
+
+            <div id="bifrost-providers-list" class="bf-provider-grid"></div>
 
             <div class="bifrost-subhead">
-              <strong id="bifrost-provider-form-title">Add AI API</strong>
-              <span class="muted">Base URL must be https, or loopback http (metadata IPs are blocked).</span>
+              <strong id="bifrost-provider-form-title">Add AI Provider</strong>
+              <span class="muted">Select a preset above to pre-fill URL and starter models. HTTPS required (or loopback HTTP).</span>
             </div>
             <form id="form-bifrost-provider" class="stack-form ai-provider-form" autocomplete="off">
               <div class="field-row">
                 <div class="field">
-                  <label for="bifrost-provider-name">Name</label>
-                  <input id="bifrost-provider-name" name="name" type="text" placeholder="e.g. OpenAI Compatible" required maxlength="128" />
+                  <label for="bifrost-provider-name">Provider Name</label>
+                  <input id="bifrost-provider-name" name="name" type="text" placeholder="e.g. Google Gemini" required maxlength="128" />
                 </div>
                 <div class="field">
-                  <label for="bifrost-provider-id">Provider ID (optional on create)</label>
-                  <input id="bifrost-provider-id" name="id" type="text" placeholder="auto-slug from name" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" />
-                </div>
-              </div>
-              <div class="field-row">
-                <div class="field">
-                  <label for="bifrost-provider-kind">Kind</label>
-                  <select id="bifrost-provider-kind" name="kind">
-                    <option value="openai-compatible">openai-compatible</option>
-                    <option value="bifrost">bifrost</option>
-                    <option value="custom">custom</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="bifrost-provider-base-url">Base URL</label>
-                  <input id="bifrost-provider-base-url" name="base_url" type="url" placeholder="https://api.example.com/v1" required maxlength="512" />
+                  <label for="bifrost-provider-id">Provider ID</label>
+                  <input id="bifrost-provider-id" name="id" type="text" placeholder="auto-slug (e.g. gemini)" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" />
                 </div>
               </div>
               <div class="field-row">
                 <div class="field">
-                  <label for="bifrost-provider-api-key">API Key (write-only)</label>
-                  <input id="bifrost-provider-api-key" name="api_key" type="password" placeholder="Leave blank to keep existing key when editing" maxlength="1024" autocomplete="new-password" />
+                  <label for="bifrost-provider-base-url">API Base URL</label>
+                  <input id="bifrost-provider-base-url" name="base_url" type="url" placeholder="https://api.openai.com/v1" required maxlength="512" />
+                </div>
+                <div class="field">
+                  <label for="bifrost-provider-api-key" id="bifrost-provider-api-key-label">API Key (encrypted at rest)</label>
+                  <div class="input-secret-wrap">
+                    <input id="bifrost-provider-api-key" name="api_key" type="password" placeholder="Paste API key (leave blank to keep existing)" maxlength="1024" autocomplete="new-password" />
+                    <button type="button" class="btn-reveal" data-reveal-target="bifrost-provider-api-key" aria-label="Show provider API key" aria-pressed="false">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    </button>
+                  </div>
                   <div class="field-hint" id="bifrost-provider-key-hint">Stored key: not set</div>
                 </div>
+              </div>
+              <div class="field-row">
                 <div class="field">
                   <label for="bifrost-provider-models">Models (comma separated)</label>
-                  <input id="bifrost-provider-models" name="models" type="text" placeholder="gpt-4o-mini, gpt-4.1" maxlength="2000" />
+                  <input id="bifrost-provider-models" name="models" type="text" placeholder="gemini-2.5-flash, gemini-2.5-pro" maxlength="2000" />
+                </div>
+                <div class="field">
+                  <label for="bifrost-provider-kind">Protocol Type</label>
+                  <select id="bifrost-provider-kind" name="kind">
+                    <option value="openai-compatible">OpenAI-compatible</option>
+                    <option value="bifrost">Bifrost gateway</option>
+                    <option value="custom">Custom / Anthropic</option>
+                  </select>
                 </div>
               </div>
-              <div class="field-row">
-                <div class="field">
-                  <label for="bifrost-provider-upstream-name">Upstream Provider (Bifrost config metadata)</label>
-                  <input id="bifrost-provider-upstream-name" name="upstream_provider" type="text" placeholder="quanty" maxlength="128" />
-                </div>
-                <div class="field">
-                  <label for="bifrost-provider-upstream-url">Upstream Base URL</label>
-                  <input id="bifrost-provider-upstream-url" name="upstream_base_url" type="url" placeholder="https://ai.quantrinity.in" maxlength="512" />
-                </div>
-              </div>
-              <div class="field-row">
-                <div class="field">
-                  <label for="bifrost-provider-upstream-path">Upstream Chat Completions Path</label>
-                  <input id="bifrost-provider-upstream-path" name="upstream_chat_path" type="text" placeholder="/v1/chat/completions" maxlength="256" />
-                </div>
-                <div class="field">
-                  <label>Flags</label>
-                  <div class="bifrost-checkbox-row">
-                    <label class="checkbox-inline"><input id="bifrost-provider-enabled" type="checkbox" checked /> Enabled</label>
-                    <label class="checkbox-inline"><input id="bifrost-provider-active" type="checkbox" /> Active</label>
+
+              <details class="bf-details">
+                <summary>Advanced upstream overrides (optional)</summary>
+                <div class="bf-details-body">
+                  <div class="field-row">
+                    <div class="field">
+                      <label for="bifrost-provider-upstream-name">Upstream Provider Label</label>
+                      <input id="bifrost-provider-upstream-name" name="upstream_provider" type="text" placeholder="quanty" maxlength="128" />
+                    </div>
+                    <div class="field">
+                      <label for="bifrost-provider-upstream-url">Upstream Base URL</label>
+                      <input id="bifrost-provider-upstream-url" name="upstream_base_url" type="url" placeholder="https://ai.quantrinity.in" maxlength="512" />
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="bifrost-provider-upstream-path">Chat Completions Path</label>
+                    <input id="bifrost-provider-upstream-path" name="upstream_chat_path" type="text" placeholder="/v1/chat/completions" maxlength="256" />
                   </div>
                 </div>
-              </div>
-              <div class="inline-form-actions">
-                <button type="button" id="btn-bifrost-provider-fetch-models" class="btn btn-secondary btn-sm">Fetch Models</button>
-                <button type="button" id="btn-bifrost-provider-cancel" class="btn btn-ghost btn-sm" hidden>Cancel Edit</button>
-                <button type="submit" id="btn-bifrost-provider-save" class="btn btn-primary btn-sm">Add AI API</button>
+              </details>
+
+              <div class="bf-form-footer">
+                <div class="bifrost-checkbox-row">
+                  <label class="checkbox-inline"><input id="bifrost-provider-enabled" type="checkbox" checked /> Enabled</label>
+                  <label class="checkbox-inline"><input id="bifrost-provider-active" type="checkbox" /> Set as Primary</label>
+                </div>
+                <div class="inline-form-actions">
+                  <button type="button" id="btn-bifrost-provider-fetch-models" class="btn btn-secondary btn-sm">Fetch Models</button>
+                  <button type="button" id="btn-bifrost-provider-cancel" class="btn btn-ghost btn-sm" hidden>Cancel Edit</button>
+                  <button type="submit" id="btn-bifrost-provider-save" class="btn btn-primary btn-sm">Add AI Provider</button>
+                </div>
               </div>
             </form>
             <div id="bifrost-provider-result" class="result-box" hidden></div>
           </section>
 
-          <!-- Bifrost Model Catalog -->
+          <!-- Bifrost AI Control Center: 3. Crust / Mantle / Core Tier Studio -->
+          <section id="section-bifrost-tiers" class="panel" data-section="bifrost">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Model Tiers — Crust / Mantle / Core</h2>
+                <p class="panel-sub">
+                  Bind each Quantrinity tier to a provider, primary model, and ordered fallback chain used automatically on 429 or 5xx responses.
+                </p>
+              </div>
+              <span class="badge badge-amber" id="bifrost-tiers-badge">3 Tiers</span>
+            </div>
+            <datalist id="ai-all-models-datalist"></datalist>
+            <div id="bifrost-tiers-list" class="bf-tier-grid"></div>
+          </section>
+
+          <!-- Bifrost AI Control Center: 4. Live Prompt Playground & Tier Diagnostics -->
+          <section id="section-bifrost-test" class="panel" data-section="bifrost">
+            <div class="panel-header">
+              <div class="panel-title-wrap">
+                <h2 class="panel-title">Live Prompt Playground &amp; Diagnostics</h2>
+                <p class="panel-sub">
+                  Send real prompts to any tier or configured provider. Inspect latency, token usage, fallback failover hops, and actual responses.
+                </p>
+              </div>
+              <div class="panel-actions">
+                <span class="badge badge-muted" id="bifrost-test-badge">Idle</span>
+                <button type="button" id="btn-bifrost-test-all" class="btn btn-secondary btn-sm">Test All 3 Tiers</button>
+              </div>
+            </div>
+
+            <form id="form-bifrost-playground" class="bf-playground-form" autocomplete="off">
+              <div class="field-row">
+                <div class="field">
+                  <label for="bf-play-target">Target (Tier or Provider)</label>
+                  <select id="bf-play-target" name="target"></select>
+                </div>
+                <div class="field">
+                  <label for="bf-play-model">Model Override (optional)</label>
+                  <input id="bf-play-model" name="model" type="text" list="ai-all-models-datalist" placeholder="Leave blank to use tier/provider default" maxlength="256" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="bf-play-prompt">Prompt</label>
+                <textarea id="bf-play-prompt" name="prompt" rows="2" maxlength="2000" placeholder="Enter a test prompt (e.g. Reply with exactly: QUANT_OK)">Reply: ok</textarea>
+              </div>
+              <div class="bf-form-footer">
+                <label class="checkbox-inline"><input id="bf-play-fallbacks" type="checkbox" checked /> Try fallback chain on 429 / 5xx</label>
+                <button type="submit" id="btn-bf-play-run" class="btn btn-primary btn-sm">Run Live Test</button>
+              </div>
+            </form>
+            <div id="bf-play-result" class="bf-play-result" hidden></div>
+
+            <div class="bifrost-subhead">
+              <strong>Tier Health Snapshot</strong>
+              <span class="muted">Quick status check for Crust, Mantle, and Core</span>
+            </div>
+            <div id="bifrost-test-grid" class="bifrost-test-grid"></div>
+          </section>
+
+          <!-- Bifrost AI Control Center: 5. Unified Model Catalog (Langdock-style) -->
           <section id="section-bifrost-models" class="panel" data-section="bifrost">
             <div class="panel-header">
               <div class="panel-title-wrap">
-                <h2 class="panel-title">Bifrost Model Catalog</h2>
+                <h2 class="panel-title">Model Catalog &amp; Quick Assign</h2>
                 <p class="panel-sub">
-                  Live <code class="mono">GET /v1/models</code> using the stored virtual key — lists upstream models and <code class="mono">key_statuses</code>.
+                  Browse live models from Bifrost and saved providers. Filter by provider, search, and assign straight to Crust, Mantle, or Core.
                 </p>
               </div>
               <div class="panel-actions">
                 <span class="badge badge-muted" id="bifrost-models-badge">Not loaded</span>
-                <button type="button" id="btn-bifrost-models-refresh" class="btn btn-secondary btn-sm">Refresh Catalog</button>
+                <button type="button" id="btn-bifrost-models-refresh" class="btn btn-secondary btn-sm">Refresh Live Catalog</button>
               </div>
+            </div>
+            <div class="bf-catalog-toolbar">
+              <div id="bifrost-catalog-filters" class="filter-chips" role="group" aria-label="Filter models by provider"></div>
+              <input id="bifrost-catalog-search" type="search" placeholder="Search model IDs..." aria-label="Search models" class="bf-catalog-search" />
             </div>
             <div id="bifrost-key-statuses" class="tier-row"></div>
             <div id="bifrost-models-container"></div>
-          </section>
-
-          <!-- Bifrost Tier Mapping -->
-          <section id="section-bifrost-tiers" class="panel" data-section="bifrost">
-            <div class="panel-header">
-              <div class="panel-title-wrap">
-                <h2 class="panel-title">Tier Mapping — Crust / Mantle / Core</h2>
-                <p class="panel-sub">
-                  Map each user-facing tier to its upstream model or alias (currently <code class="mono">quant-crust</code> / <code class="mono">quant-mantle</code> / <code class="mono">quant-core</code>). Edits persist in <code class="mono">ai_tiers</code>.
-                </p>
-              </div>
-              <span class="badge badge-muted" id="bifrost-tiers-badge">0 Tiers</span>
-            </div>
-            <div id="bifrost-tiers-list" class="stack-list"></div>
           </section>
 
           <!-- Immutable Hash-Chained Audit Log -->

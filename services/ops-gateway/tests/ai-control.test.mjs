@@ -683,3 +683,102 @@ test("ai-11. Bifrost test-call per tier reports success, 429 and 500 honestly", 
   assert.equal(crustCall.body.messages[0].content, "Reply: ok");
   assert.equal(crustCall.headers["x-bf-vk"], ROTATED_RAW_KEY);
 });
+
+test("ai-12. presets endpoint lists curated providers and enforces ai.read RBAC", async () => {
+  const supportToken = await mint("op_support");
+  const denied = await request("GET", "/v1/ops/ai/presets", { token: supportToken });
+  assert.equal(denied.status, 403);
+
+  const superToken = await mint("op_super");
+  const res = await request("GET", "/v1/ops/ai/presets", { token: superToken });
+  assert.equal(res.status, 200, res.text);
+  assert.ok(Array.isArray(res.body.presets));
+  const ids = res.body.presets.map((p) => p.id);
+  for (const expected of ["bifrost", "openai", "gemini", "anthropic", "deepseek", "openrouter", "groq", "xai", "custom"]) {
+    assert.ok(ids.includes(expected), `missing preset ${expected}`);
+  }
+});
+
+test("ai-13. tiers persist provider_id and fallback_models and reject invalid values", async () => {
+  const superToken = await mint("op_super");
+  const updated = await request("PUT", "/v1/ops/ai/tiers/mantle", {
+    token: superToken,
+    body: {
+      model_binding: "quant-mantle",
+      provider_id: "bifrost",
+      fallback_models: "quant-crust, quant-crust, quant-fast",
+      enabled: true,
+    },
+  });
+  assert.equal(updated.status, 200, updated.text);
+  assert.equal(updated.body.tier.provider_id, "bifrost");
+  assert.deepEqual(updated.body.tier.fallback_models, ["quant-crust", "quant-fast"]);
+
+  const badProvider = await request("PUT", "/v1/ops/ai/tiers/mantle", {
+    token: superToken,
+    body: { provider_id: "does-not-exist" },
+  });
+  assert.equal(badProvider.status, 400);
+  assert.equal(badProvider.body.error, "invalid_provider_id");
+
+  const tooManyFallbacks = await request("PUT", "/v1/ops/ai/tiers/mantle", {
+    token: superToken,
+    body: { fallback_models: Array.from({ length: 11 }, (_, i) => `m-${i}`) },
+  });
+  assert.equal(tooManyFallbacks.status, 400);
+  assert.equal(tooManyFallbacks.body.error, "invalid_fallback_models");
+});
+
+test("ai-14. test-call supports custom prompt, direct provider test, and 429 fallback failover", async () => {
+  const superToken = await mint("op_super");
+  state.upstreamCalls.length = 0;
+
+  // Mantle primary returns 429; fallback quant-crust succeeds.
+  const failover = await request("POST", "/v1/ops/ai/bifrost/test-call", {
+    token: superToken,
+    body: {
+      tier: "mantle",
+      prompt: "Ping custom prompt",
+      try_fallbacks: true,
+    },
+  });
+  assert.equal(failover.status, 200, failover.text);
+  assert.equal(failover.body.ok, true);
+  assert.equal(failover.body.fallback_used, true);
+  assert.equal(failover.body.prompt_used, "Ping custom prompt");
+  assert.equal(failover.body.attempts.length, 2);
+  assert.equal(failover.body.attempts[0].model, "quant-mantle");
+  assert.equal(failover.body.attempts[0].status, 429);
+  assert.equal(failover.body.attempts[1].model, "quant-crust");
+  assert.equal(failover.body.attempts[1].status, 200);
+  assert.equal(failover.text.includes(ROTATED_RAW_KEY), false);
+
+  const customCall = state.upstreamCalls.find((call) => call.body?.model === "quant-crust");
+  assert.equal(customCall.body.messages[0].content, "Ping custom prompt");
+  assert.equal(customCall.body.max_tokens, 256);
+
+  // Direct provider test route
+  const created = await request("POST", "/v1/ops/ai/providers", {
+    token: superToken,
+    body: {
+      id: "direct-mock",
+      name: "Direct Mock",
+      kind: "openai-compatible",
+      base_url: `http://127.0.0.1:${state.mockPort}/v1`,
+      api_key: "sk-direct-secret-7777",
+      models: ["gpt-4.1-mini"],
+    },
+  });
+  assert.equal(created.status, 201, created.text);
+  const directRes = await request("POST", "/v1/ops/ai/providers/direct-mock/test", {
+    token: superToken,
+    body: { model: "gpt-4.1-mini", prompt: "Direct hello" },
+  });
+  assert.equal(directRes.status, 200, directRes.text);
+  assert.equal(directRes.body.ok, true);
+  assert.equal(directRes.body.provider_id, "direct-mock");
+  assert.equal(directRes.body.reply, "ok");
+  assert.equal(directRes.text.includes("sk-direct-secret-7777"), false);
+
+  await request("DELETE", "/v1/ops/ai/providers/direct-mock", { token: superToken });
+});

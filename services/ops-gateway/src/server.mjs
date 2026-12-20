@@ -22,7 +22,7 @@ import { createAuditLog } from "./audit.mjs";
 import { createOperatorsRepo } from "./operators.mjs";
 import { createApprovalsRepo } from "./approvals.mjs";
 import { createPluginsRepo, publicPluginView, validatePluginManifest } from "./plugins.mjs";
-import { createAiControlRepo, createBifrostService } from "./ai-control.mjs";
+import { AI_PROVIDER_PRESETS, createAiControlRepo, createBifrostService } from "./ai-control.mjs";
 import {
   can,
   canApprove,
@@ -606,6 +606,16 @@ export function createOpsGateway(options = {}) {
         });
       }
 
+      if (method === "GET" && pathname === "/v1/ops/ai/presets") {
+        if (!can(operator.role, "ai.read")) {
+          denyAction(operator, "ai.read", "presets", "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        return sendJson(res, 200, { presets: AI_PROVIDER_PRESETS });
+      }
+
       if (method === "GET" && pathname === "/v1/ops/ai/tiers") {
         if (!can(operator.role, "ai.read")) {
           denyAction(operator, "ai.read", "", "denied", ip, session.sessionId, {
@@ -630,6 +640,8 @@ export function createOpsGateway(options = {}) {
           summary: body.summary,
           enabled: body.enabled,
           model_binding: body.model_binding,
+          provider_id: body.provider_id,
+          fallback_models: body.fallback_models,
         });
         audit.append({
           actorId: operator.id,
@@ -643,6 +655,8 @@ export function createOpsGateway(options = {}) {
             summary: tier.summary,
             enabled: tier.enabled,
             model_binding: tier.model_binding,
+            provider_id: tier.provider_id,
+            fallback_models: tier.fallback_models,
           },
         });
         return sendJson(res, 200, { tier });
@@ -789,22 +803,32 @@ export function createOpsGateway(options = {}) {
           return sendJson(res, 403, { error: "forbidden" });
         }
         const body = await readJson(req);
-        const result = await bifrostService.testCall(body.tier);
+        const result = await bifrostService.testCall({
+          tier: body.tier,
+          provider_id: body.provider_id,
+          model: body.model,
+          prompt: body.prompt,
+          max_tokens: body.max_tokens,
+          try_fallbacks: body.try_fallbacks,
+        });
         audit.append({
           actorId: operator.id,
           actorRole: operator.role,
           action: "ai.bifrost.test_call",
-          target: result.tier,
+          target: result.tier || result.provider_id || "custom",
           outcome: result.ok ? "success" : "failed",
           sessionId: session.sessionId,
           ip,
           metadata: {
             tier: result.tier,
+            provider_id: result.provider_id,
             model: result.model,
             httpStatus: result.status,
             latencyMs: result.latency_ms,
             errorCode: result.error_code,
             rateLimited: result.rate_limited,
+            fallbackUsed: result.fallback_used,
+            attempts: result.attempts?.length ?? 1,
           },
         });
         return sendJson(res, 200, result);
@@ -846,6 +870,44 @@ export function createOpsGateway(options = {}) {
           virtual_key_last4: provider.api_key_last4,
           provider,
         });
+      }
+
+      const aiProviderTestMatch = /^\/v1\/ops\/ai\/providers\/([^/]+)\/test$/.exec(pathname);
+      if (method === "POST" && aiProviderTestMatch) {
+        const providerId = decodeProviderId(aiProviderTestMatch[1]);
+        if (!providerId) return sendJson(res, 400, { error: "invalid_provider_id" });
+        if (!canManageAi(operator.role)) {
+          denyAction(operator, "ai.manage", providerId, "denied", ip, session.sessionId, {
+            reason: "capability_denied",
+          });
+          return sendJson(res, 403, { error: "forbidden" });
+        }
+        const body = await readJson(req);
+        const result = await bifrostService.testCall({
+          provider_id: providerId,
+          model: body.model,
+          prompt: body.prompt,
+          max_tokens: body.max_tokens,
+        });
+        audit.append({
+          actorId: operator.id,
+          actorRole: operator.role,
+          action: "ai.bifrost.test_call",
+          target: providerId,
+          outcome: result.ok ? "success" : "failed",
+          sessionId: session.sessionId,
+          ip,
+          metadata: {
+            provider_id: result.provider_id,
+            model: result.model,
+            httpStatus: result.status,
+            latencyMs: result.latency_ms,
+            errorCode: result.error_code,
+            rateLimited: result.rate_limited,
+            attempts: result.attempts?.length ?? 1,
+          },
+        });
+        return sendJson(res, 200, result);
       }
 
       const aiProviderModelsMatch = /^\/v1\/ops\/ai\/providers\/([^/]+)\/models$/.exec(pathname);
